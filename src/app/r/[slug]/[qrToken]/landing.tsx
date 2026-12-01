@@ -50,7 +50,9 @@ interface LandingProps {
   discountActive?: boolean;
   discountPercent?: number;
   discountName?:   string;
+  deliveryMode?:   boolean;
   onEnterMenu:     () => void;
+  onOpenCart?:     () => void;
   onOpenAssist?:   () => void;
 }
 
@@ -75,7 +77,9 @@ export function LandingPage({
   discountActive,
   discountPercent,
   discountName,
+  deliveryMode = false,
   onEnterMenu,
+  onOpenCart,
   onOpenAssist,
 }: LandingProps) {
 
@@ -165,7 +169,7 @@ export function LandingPage({
           <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 backdrop-blur-xl border border-white/20 shadow-md">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
             <span className="text-white text-xs font-bold tracking-wide">
-              {"Table"} <span className="text-amber-400 font-extrabold">{tableLabel}</span>
+              {deliveryMode ? "Home Delivery" : <>Table <span className="text-amber-400 font-extrabold">{tableLabel}</span></>}
             </span>
           </div>
 
@@ -243,7 +247,7 @@ export function LandingPage({
               className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-white/70 text-xs font-semibold mb-4"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>{"Dine In"} · {"Fast Kitchen"}</span>
+              <span>{deliveryMode ? "Home Delivery · Cash on Delivery" : "Dine In · Fast Kitchen"}</span>
             </motion.div>
           )}
 
@@ -374,13 +378,19 @@ export function LandingPage({
             <div className="relative w-full bg-gradient-to-r from-[#0d281a] via-[#143e28] to-[#0d281a] text-white py-4 px-6 rounded-2xl flex items-center justify-between font-extrabold text-base transition-all group-hover:bg-opacity-90">
               <span className="flex items-center gap-2.5">
                 <span className="text-xl">🍽️</span>
-                <span>{"Explore Full Menu"}</span>
+                <span>{deliveryMode ? "Explore Delivery Menu" : "Explore Full Menu"}</span>
               </span>
               <div className="w-8 h-8 rounded-full bg-amber-400 text-gray-950 flex items-center justify-center font-bold shadow-md group-hover:translate-x-1 transition-transform">
                 <ArrowRight className="w-4 h-4 stroke-[3]" />
               </div>
             </div>
           </button>
+
+          {deliveryMode && (
+            <Link href={`/r/${slug}/tables`} className="block py-1 text-center text-xs font-semibold text-white/65 hover:text-amber-300">
+              Dining in? Check availability and reserve a table
+            </Link>
+          )}
 
           {hasActiveDiningSession && (
             <Link
@@ -396,7 +406,8 @@ export function LandingPage({
           {/* Cart Bar if Items Exist */}
           {cartCount > 0 && (
             <Link
-              href={`/r/${slug}/${qrToken}/cart`}
+              href={deliveryMode ? `/r/${slug}/delivery` : `/r/${slug}/${qrToken}/cart`}
+              onClick={deliveryMode ? (event) => { event.preventDefault(); onOpenCart?.(); } : undefined}
               className="w-full bg-white/10 hover:bg-white/15 border border-white/20 text-white py-3.5 px-5 rounded-2xl font-bold text-sm flex items-center justify-between backdrop-blur-xl active:scale-[0.98] transition-all shadow-md"
             >
               <div className="flex items-center gap-2.5">
@@ -406,7 +417,7 @@ export function LandingPage({
                     {cartCount}
                   </span>
                 </div>
-                <span>{"View Table Cart"}</span>
+                <span>{deliveryMode ? "Continue to checkout" : "View Table Cart"}</span>
               </div>
               <div className="flex items-center gap-1.5 text-amber-300 font-extrabold text-sm">
                 {cartTotalCents > 0 && <span>{formatRupees(cartTotalCents)}</span>}
@@ -416,7 +427,7 @@ export function LandingPage({
           )}
 
           {/* Quick Staff Assistance Button */}
-          {onOpenAssist && (
+          {!deliveryMode && onOpenAssist && (
             <button
               onClick={onOpenAssist}
               className="w-full flex items-center justify-center gap-2 text-white/60 hover:text-white text-xs font-semibold py-1.5 transition-colors"
@@ -516,11 +527,15 @@ export function LandingPage({
 
           {/* 3 Value Pillars */}
           <div className="grid grid-cols-3 gap-2.5 pt-2">
-            {[
+            {(deliveryMode ? [
+              { icon: "🚚", title: "Home Delivery", sub: "To your doorstep" },
+              { icon: "💵", title: "Cash on Delivery", sub: "Pay when it arrives" },
+              { icon: "📍", title: "Live Tracking", sub: "Follow order status" },
+            ] : [
               { icon: "⚡", title: "Instant Kitchen", sub: "Direct Dispatch" },
               { icon: "📱", title: "Contactless", sub: "Easy QR Tab" },
               { icon: "🧾", title: "Live Bill", sub: "Shared Table Tab" },
-            ].map((p, i) => (
+            ]).map((p, i) => (
               <motion.div
                 key={i}
                 initial={{ opacity: 0, y: 15 }}
@@ -542,7 +557,7 @@ export function LandingPage({
               onClick={onEnterMenu}
               className="w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-400 text-gray-950 py-4 rounded-2xl font-black text-sm shadow-xl active:scale-[0.98] transition-all flex items-center justify-center gap-2"
             >
-              <span>{"View Full Menu & Order"}</span>
+              <span>{deliveryMode ? "View Delivery Menu & Order" : "View Full Menu & Order"}</span>
               <ArrowRight className="w-4 h-4 stroke-[3]" />
             </button>
           </div>

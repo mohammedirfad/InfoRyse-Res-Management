@@ -4,13 +4,14 @@ import { useEffect, useState, useCallback } from "react";
 import {
   Plus, Download, Printer, Share2, RefreshCw, X,
   Users, Wifi, QrCode, CheckCircle, AlertCircle,
-  Clock, Wrench, LayoutGrid, List, ChevronRight
+  Clock, Wrench, LayoutGrid, List, ChevronRight, Phone
 } from "lucide-react";
-import { fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
+import { cachedJson, fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
 
 type Table = {
   id: string; label: string; section: string | null;
-  status: string; capacity?: number | null; menuUrl?: string;
+  status: string; capacity?: number | null; menuUrl?: string; restaurantPhone?: string | null;
+  reservation?: { id: string; customerName: string; customerPhone: string; guestCount: number; startsAt: string; endsAt: string } | null;
 };
 
 const STATUS: Record<string, {
@@ -24,7 +25,8 @@ const STATUS: Record<string, {
 };
 
 export default function TablesPage() {
-  const [tables, setTables]         = useState<Table[]>(() => peekCache<{ tables?: Table[] }>("admin:/api/admin/tables")?.tables ?? []);
+  // Start with identical server and hydration markup. load() applies the cache after hydration.
+  const [tables, setTables]         = useState<Table[]>([]);
   const [selected, setSelected]     = useState<Table | null>(null);
   const [qrImages, setQrImages]     = useState<Record<string, string>>({});
   const [qrLoading, setQrLoading]   = useState<Record<string, boolean>>({});
@@ -35,6 +37,8 @@ export default function TablesPage() {
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [tableBusy, setTableBusy] = useState(false);
   const [filterSection, setFilterSection] = useState("all");
+  const [availabilityFilter, setAvailabilityFilter] = useState<"all" | "available">("all");
+  const [profilePhone, setProfilePhone] = useState("");
 
   // Cache-first: the list paints instantly, then refreshes in the background.
   const load = useCallback(async (bust = false) => {
@@ -44,19 +48,32 @@ export default function TablesPage() {
     }
     try {
       if (bust) invalidateCache("admin:/api/admin/tables");
-      const data = await fetchJsonCached<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables");
+      const [data, profile] = await Promise.all([
+        fetchJsonCached<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables"),
+        cachedJson<{ restaurant?: { contactPhone?: string | null } }>("admin:/api/admin/me", "/api/admin/me").catch(() => ({ data: {} } as { data: { restaurant?: { contactPhone?: string | null } } })),
+      ]);
       const list: Table[] = data.tables ?? [];
       setTables(list);
-      if (selected) {
-        const updated = list.find(t => t.id === selected.id);
-        if (updated) setSelected(updated);
-      }
+      setProfilePhone(profile.data.restaurant?.contactPhone ?? "");
+      setSelected((current) => current ? list.find((table) => table.id === current.id) ?? current : current);
     } catch {
       /* Keep the cached list on screen if the refresh fails. */
     }
-  }, [selected]);
+  }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      const type = (event as CustomEvent<{ type?: string }>).detail?.type;
+      if (type === "reservation_created" || type === "reservation_updated" || type === "resync") {
+        invalidateCache("admin:/api/admin/tables");
+        void load(true);
+      }
+    };
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") { invalidateCache("admin:/api/admin/tables"); void load(true); } }, 20_000);
+    window.addEventListener("inforyse:restaurant-event", refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener("inforyse:restaurant-event", refresh); };
+  }, [load]);
 
   async function setStatus(table: Table, status: string) {
     setUpdatingStatus(true);
@@ -141,7 +158,11 @@ export default function TablesPage() {
   }
 
   const sections = ["all", ...new Set(tables.map(t => t.section ?? "General"))];
-  const visibleTables = filterSection === "all" ? tables : tables.filter(t => (t.section ?? "General") === filterSection);
+  const visibleTables = tables.filter((table) =>
+    (filterSection === "all" || (table.section ?? "General") === filterSection)
+      && (availabilityFilter === "all" || table.status === "AVAILABLE")
+  );
+  const restaurantPhone = profilePhone || tables.find((table) => table.restaurantPhone)?.restaurantPhone;
 
   const counts = {
     total:    tables.length,
@@ -165,6 +186,7 @@ export default function TablesPage() {
               <p className="text-white/50 text-sm mt-0.5">Monitor occupancy, manage reservations, generate QR codes</p>
             </div>
             <div className="flex items-center gap-2">
+              {restaurantPhone && <a href={`tel:${restaurantPhone}`} className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm font-semibold text-white hover:bg-white/20"><Phone className="h-4 w-4" />Call to book</a>}
               <button onClick={() => setViewMode(m => m === "floor" ? "list" : "floor")}
                 className="flex items-center gap-2 bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm px-4 py-2 rounded-xl transition-colors">
                 {viewMode === "floor" ? <List className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
@@ -224,6 +246,12 @@ export default function TablesPage() {
           </div>
 
           {/* Section filter tabs */}
+          <div className="flex gap-2">
+            {([{ value: "available", label: `Available (${counts.available})` }, { value: "all", label: `All tables (${counts.total})` }] as const).map((tab) => (
+              <button key={tab.value} onClick={() => setAvailabilityFilter(tab.value)} className={`rounded-xl px-4 py-2 text-sm font-bold transition-colors ${availabilityFilter === tab.value ? "bg-[#132A1E] text-white" : "border border-slate-200 bg-white text-slate-600"}`}>{tab.label}</button>
+            ))}
+          </div>
+
           {sections.length > 2 && (
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
               {sections.map(s => (
@@ -339,6 +367,15 @@ export default function TablesPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
+
+              {selected.reservation && (
+                <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                  <p className="text-xs font-bold uppercase tracking-wide text-amber-800">Upcoming reservation</p>
+                  <p className="mt-2 font-bold text-gray-900">{selected.reservation.customerName} · {selected.reservation.guestCount} guests</p>
+                  <p className="mt-1 text-sm text-gray-700">{new Intl.DateTimeFormat("en-IN", { dateStyle: "full", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(selected.reservation.startsAt))}</p>
+                  <a href={`tel:${selected.reservation.customerPhone}`} className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-amber-900"><Phone className="h-4 w-4" />{selected.reservation.customerPhone}</a>
+                </section>
+              )}
 
               {/* ── Quick status actions ────────────────────────────────────── */}
               <div>

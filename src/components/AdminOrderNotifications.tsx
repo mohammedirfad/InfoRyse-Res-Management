@@ -13,6 +13,7 @@ type IncomingOrder = {
   customerName: string | null;
   totalCents: number;
   createdAt: string;
+  orderType?: string | null;
   table: { label: string } | null;
 };
 
@@ -258,6 +259,7 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
         customerName: order.customerName ?? data.customerName ?? null,
         totalCents: order.totalCents ?? data.totalCents ?? 0,
         createdAt: order.createdAt ?? data.createdAt ?? new Date().toISOString(),
+        orderType: order.orderType ?? data.orderType ?? null,
         table: order.table ?? (data.tableLabel ? { label: data.tableLabel } : null),
       });
     };
@@ -531,10 +533,10 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
           <div className="flex items-start gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><Bell className="h-5 w-5" /></span>
             <div className="min-w-0 flex-1">
-              <p className="font-bold text-slate-900">New order #{toast.orderNumber}</p>
+              <p className="font-bold text-slate-900">{toast.orderType === "DELIVERY" ? "New delivery" : "New order"} #{toast.orderNumber}</p>
               <p className="mt-0.5 truncate text-xs text-slate-500">{toast.table?.label ?? "Takeaway"} · {toast.customerName || "Guest"} · {formatRupees(toast.totalCents)}</p>
               <p className="mt-1 text-[11px] text-slate-400">{formatDate(toast.createdAt)} · {formatTime(toast.createdAt)}</p>
-              <Link href="/admin/orders" onClick={() => setToast(null)} className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-emerald-800">Open order <span aria-hidden>→</span></Link>
+              <Link href={toast.orderType === "DELIVERY" ? "/admin/deliveries" : "/admin/orders"} onClick={() => setToast(null)} className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-emerald-800">Open order <span aria-hidden>→</span></Link>
             </div>
             <button aria-label="Dismiss notification" onClick={() => setToast(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>
           </div>
@@ -578,9 +580,9 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
               </div>
             ))}
             {orders.length ? orders.map((order) => (
-              <Link key={order.id} href="/admin/orders" onClick={() => { setOpen(false); setOrders((current) => current.filter((item) => item.id !== order.id)); }} className="block border-b border-slate-50 px-4 py-3 transition hover:bg-emerald-50/60">
+              <Link key={order.id} href={order.orderType === "DELIVERY" ? "/admin/deliveries" : "/admin/orders"} onClick={() => { setOpen(false); setOrders((current) => current.filter((item) => item.id !== order.id)); }} className="block border-b border-slate-50 px-4 py-3 transition hover:bg-emerald-50/60">
                 <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold text-slate-800">Order #{order.orderNumber}</p><span className="text-xs font-bold text-emerald-800">{formatRupees(order.totalCents)}</span></div>
-                <p className="mt-1 text-xs text-slate-500">{order.table?.label ?? "Takeaway"} · {order.customerName || "Guest"}</p>
+                <p className="mt-1 text-xs text-slate-500">{order.orderType === "DELIVERY" ? "Home delivery" : order.table?.label ?? "Takeaway"} · {order.customerName || "Guest"}</p>
                 <p className="mt-1 text-[10px] text-slate-400">{formatDate(order.createdAt)} · {formatTime(order.createdAt)}</p>
               </Link>
             )) : serviceRequests.length === 0 ? <p className="px-4 py-8 text-center text-sm text-slate-500">You’re all caught up.</p> : null}

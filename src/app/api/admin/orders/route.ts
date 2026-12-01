@@ -10,6 +10,7 @@ function getCachedOrderStatusCounts(restaurantId: string) {
       by: ["status"],
       where: {
         restaurantId,
+        orderType: { not: "DELIVERY" },
         createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
         NOT: { idempotencyKey: { startsWith: "assist_" } },
       },
@@ -98,6 +99,7 @@ export async function GET(request: Request) {
 
     const baseWhere: any = {
       restaurantId,
+      orderType: { not: "DELIVERY" },
       createdAt,
       NOT: { idempotencyKey: { startsWith: "assist_" } },
     };

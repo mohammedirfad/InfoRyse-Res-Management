@@ -13,6 +13,11 @@ export function buildCustomerMenuUrl(slug: string, qrToken: string) {
   return `${getPublicAppUrl()}/r/${slug}/${qrToken}`;
 }
 
+/** One public ordering QR per restaurant, independent of any table session. */
+export function buildDeliveryMenuUrl(slug: string) {
+  return `${getPublicAppUrl()}/r/${slug}/delivery`;
+}
+
 /** Returns a PNG data URL, ready to <img src=...> or embed in a printable sheet. */
 export async function generateQrPngDataUrl(slug: string, qrToken: string) {
   const url = buildCustomerMenuUrl(slug, qrToken);

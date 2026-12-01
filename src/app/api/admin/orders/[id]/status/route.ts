@@ -44,11 +44,14 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       id: string;
       orderNumber: number;
       tableId: string | null;
+      orderType: string | null;
+      deliveryStatus: string | null;
+      deliveryTrackingToken: string | null;
       previousStatus: string;
       updated: boolean;
     }>>(Prisma.sql`
       WITH current_order AS MATERIALIZED (
-        SELECT "id", "status", "tableId", "orderNumber"
+        SELECT "id", "status", "tableId", "orderNumber", "orderType", "deliveryStatus", "deliveryTrackingToken"
         FROM "Order"
         WHERE "id" = ${params.id} AND "restaurantId" = ${restaurantId}
       ),
@@ -65,6 +68,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         WHERE target."id" = current_order."id"
           AND target."status" = current_order."status"
           AND current_order."status"::text IN (${allowedSql})
+          AND (${nextStatus} <> 'COMPLETED' OR COALESCE(current_order."orderType", '') <> 'DELIVERY' OR current_order."deliveryStatus" = 'DELIVERED')
+          AND (COALESCE(current_order."orderType", '') <> 'DELIVERY' OR (
+            (${nextStatus} <> 'ACCEPTED' OR current_order."deliveryStatus" = 'CONFIRMED')
+            AND (${nextStatus} <> 'CANCELLED' OR current_order."deliveryStatus" IN ('AWAITING_CONFIRMATION', 'CONFIRMED'))
+          ))
           AND (current_order."tableId" IS NULL OR ${nextStatus} NOT IN ('COMPLETED', 'CANCELLED') OR EXISTS (SELECT 1 FROM table_lock))
         RETURNING target."id"
       ),
@@ -86,7 +94,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           AND ${nextStatus} IN ('COMPLETED', 'CANCELLED')
         RETURNING item."id"
       )
-      SELECT current_order."id", current_order."orderNumber", current_order."tableId",
+      SELECT current_order."id", current_order."orderNumber", current_order."tableId", current_order."orderType",
+        current_order."deliveryStatus", current_order."deliveryTrackingToken",
         current_order."status"::text AS "previousStatus",
         (updated_order."id" IS NOT NULL) AS "updated"
       FROM current_order LEFT JOIN updated_order ON TRUE
@@ -98,8 +107,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     if (!order.updated) {
       const allowedFromCurrent = ALLOWED_TRANSITIONS[order.previousStatus] ?? [];
       const error = allowedFromCurrent.includes(nextStatus)
+        && !(nextStatus === "COMPLETED" && order.orderType === "DELIVERY" && order.deliveryStatus !== "DELIVERED")
         ? "Order status changed while processing. Refresh and try again."
-        : `Cannot move order from ${order.previousStatus} to ${nextStatus}`;
+        : nextStatus === "COMPLETED" && order.orderType === "DELIVERY" && order.deliveryStatus !== "DELIVERED"
+          ? "Mark this delivery as delivered from Home Deliveries before completing it."
+          : `Cannot move order from ${order.previousStatus} to ${nextStatus}`;
       return Response.json({ error }, { status: 409 });
     }
 
@@ -107,7 +119,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await emitOrderEvent({
       restaurantId,
       type: "order_updated",
-      data: { orderId: order.id, orderNumber: order.orderNumber, tableId: order.tableId, status: nextStatus },
+      data: { orderId: order.id, orderNumber: order.orderNumber, tableId: order.tableId, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryToken: order.deliveryTrackingToken },
     });
     broadcastMs = performance.now() - broadcastStartedAt;
 

@@ -16,9 +16,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string; it
     const body = Body.parse(await req.json());
     const scopedOrder = await db.order.findFirst({
       where: { id: params.id, restaurantId },
-      select: { tableId: true },
+      select: { tableId: true, orderType: true },
     });
     if (!scopedOrder) return Response.json({ error: "Order not found." }, { status: 404 });
+    if (scopedOrder.orderType === "DELIVERY") return Response.json({ error: "Update delivery progress from Home Deliveries." }, { status: 409 });
     const result = await db.$transaction(async (tx) => {
       if (scopedOrder.tableId) {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${scopedOrder.tableId}))::text AS "locked"`;

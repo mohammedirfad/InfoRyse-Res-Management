@@ -3,15 +3,12 @@
 import {
   adminCacheKey,
   peekCache,
-  prefetchJson,
   writeCache,
 } from "@/lib/cachedFetch";
 
 /**
- * One warm-up plan per admin tab. The sidebar calls `prefetchAdminRoute()` on
- * hover / focus / pointerdown and once, idle, after the panel mounts — so by
- * the time the click happens the exact payload the page needs is already in
- * memory and the tab paints on the very first render.
+ * Maps admin route payloads to their cache keys. Pages can read snapshots
+ * immediately, but network requests start only after navigation.
  */
 
 export type AdminRouteData = {
@@ -45,13 +42,6 @@ export const ADMIN_ROUTE_ENDPOINTS: Record<string, string[]> = {
   "/admin/profile": ["/api/admin/restaurant", "/api/admin/me"],
   "/admin/settings": ["/api/admin/me"],
 };
-
-/** Warm every API response needed by an admin route before navigation. */
-export function prefetchAdminRoute(href: string) {
-  for (const url of ADMIN_ROUTE_ENDPOINTS[href] ?? []) {
-    prefetchJson(adminCacheKey(url), url);
-  }
-}
 
 /** Read the warm snapshot for a route without touching the network. */
 export function readAdminRouteData(href: string): AdminRouteData {

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Download, Printer, Share2, RefreshCw, Eye, X, QrCode, ToggleLeft, ToggleRight } from "lucide-react";
 import { cachedJson, peekCache, invalidateCache } from "@/lib/cachedFetch";
+import QRCode from "qrcode";
 
 type Table = {
   id: string; label: string; section: string | null; status: string;
@@ -15,16 +16,24 @@ export default function QrMenuPage() {
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
   const [activeOnly, setActiveOnly] = useState(false);
   const [restaurantName, setRestaurantName] = useState(() => peekCache<{ restaurant?: { name?: string } }>("admin:/api/admin/me")?.restaurant?.name ?? "Your Restaurant");
+  const [deliveryQr, setDeliveryQr] = useState("");
+  const [deliveryUrl, setDeliveryUrl] = useState("");
 
   async function load(bust = false) {
     if (bust) invalidateCache("admin:/api/admin/tables");
     try {
       const [tablesData, meData] = await Promise.all([
         cachedJson<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables"),
-        cachedJson<{ restaurant?: { name?: string } }>("admin:/api/admin/me", "/api/admin/me"),
+        cachedJson<{ restaurant?: { name?: string; slug?: string } }>("admin:/api/admin/me", "/api/admin/me"),
       ]);
       setTables(tablesData.data.tables ?? []);
       setRestaurantName(meData.data.restaurant?.name ?? "Your Restaurant");
+      const slug = meData.data.restaurant?.slug;
+      if (slug) {
+        const url = `${window.location.origin}/r/${encodeURIComponent(slug)}/delivery`;
+        setDeliveryUrl(url);
+        setDeliveryQr(await QRCode.toDataURL(url, { errorCorrectionLevel: "M", margin: 2, width: 512 }));
+      }
     } catch (error) {
       console.error("Could not load QR menu data", error);
     }
@@ -71,6 +80,11 @@ export default function QrMenuPage() {
         </div>
 
         <div className="p-5 space-y-4 flex-1 overflow-y-auto">
+          <section className="card flex flex-wrap items-center gap-5 border border-emerald-100 bg-emerald-50/70 p-5">
+            {deliveryQr ? <img src={deliveryQr} alt="Home delivery menu QR code" className="h-32 w-32 rounded-xl bg-white p-2 shadow-sm" /> : <div className="flex h-32 w-32 items-center justify-center rounded-xl bg-white text-emerald-800"><QrCode size={40} /></div>}
+            <div className="min-w-52 flex-1"><p className="text-xs font-bold uppercase tracking-wider text-emerald-800">Home delivery QR</p><h2 className="mt-1 text-lg font-black text-[#132A1E]">Restaurant welcome page · delivery menu</h2><p className="mt-1 max-w-xl text-sm text-slate-600">This QR opens the same welcome and featured dishes experience as a table QR, then guests can browse every category, add items, enter a verified delivery address and pay cash on delivery.</p>{deliveryUrl && <p className="mt-2 break-all text-xs text-slate-500">{deliveryUrl}</p>}</div>
+            {deliveryQr && <a href={deliveryQr} download={`${restaurantName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-delivery-qr.png`} className="rounded-xl bg-[#132A1E] px-4 py-2.5 text-sm font-bold text-white">Download QR</a>}
+          </section>
           {/* Stats */}
           <div className="grid grid-cols-4 gap-4">
             {[

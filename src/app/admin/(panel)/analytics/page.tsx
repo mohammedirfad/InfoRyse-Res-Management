@@ -58,9 +58,9 @@ export default function AnalyticsPage() {
 
   // Real Dynamic Order Types
   const orderTypeData = (analytics?.orderTypes ?? []).map((item) => ({
-    name: item.orderType === "TAKEAWAY" ? "Takeaway" : "Dine In",
+    name: item.orderType === "DELIVERY" ? "Home Delivery" : item.orderType === "TAKEAWAY" ? "Takeaway" : "Dine In",
     value: item.orders,
-    color: item.orderType === "TAKEAWAY" ? "#D4A94C" : "#132A1E",
+    color: item.orderType === "DELIVERY" ? "#5677D1" : item.orderType === "TAKEAWAY" ? "#D4A94C" : "#132A1E",
   }));
 
   // Real Dynamic Peak Hours

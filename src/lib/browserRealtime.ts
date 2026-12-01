@@ -1,6 +1,6 @@
 "use client";
 
-type RealtimeScope = { scope: "restaurant" } | { scope: "table"; slug: string; qrToken: string };
+type RealtimeScope = { scope: "restaurant" } | { scope: "table"; slug: string; qrToken: string } | { scope: "delivery"; trackingToken: string };
 type RealtimeEvent = { type: string; data?: Record<string, any>; restaurantId?: string };
 type TokenResponse = { url: string; anonKey: string; token: string; topic: string };
 

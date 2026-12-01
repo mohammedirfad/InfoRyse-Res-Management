@@ -10,6 +10,7 @@ export const dynamic = "force-dynamic";
 const Schema = z.discriminatedUnion("scope", [
   z.object({ scope: z.literal("restaurant") }),
   z.object({ scope: z.literal("table"), slug: z.string().min(1).max(100), qrToken: z.string().min(1).max(200) }),
+  z.object({ scope: z.literal("delivery"), trackingToken: z.string().min(40).max(60) }),
 ]);
 
 export async function POST(request: Request) {
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
       if (!limit.allowed) return Response.json({ error: "Too many realtime reconnects" }, { status: 429 });
       claims = { restaurant_id: session.restaurantId };
       topic = `restaurant:${session.restaurantId}`;
-    } else {
+    } else if (body.scope === "table") {
       const table = await db.table.findFirst({
         where: { qrToken: body.qrToken, deletedAt: null, restaurant: { slug: body.slug, isActive: true } },
         select: { id: true, restaurantId: true },
@@ -41,6 +42,16 @@ export async function POST(request: Request) {
       if (!limit.allowed) return Response.json({ error: "Too many realtime reconnects" }, { status: 429 });
       claims = { restaurant_id: table.restaurantId, table_id: table.id };
       topic = `table:${table.restaurantId}:${table.id}`;
+    } else {
+      const order = await db.order.findFirst({
+        where: { deliveryTrackingToken: body.trackingToken, orderType: "DELIVERY", restaurant: { isActive: true } },
+        select: { id: true, restaurantId: true },
+      });
+      if (!order) return Response.json({ error: "Delivery order not found" }, { status: 404 });
+      const limit = await checkSharedRateLimit(`realtime-token:delivery:${order.id}`, 120, 5 * 60_000);
+      if (!limit.allowed) return Response.json({ error: "Too many realtime reconnects" }, { status: 429 });
+      claims = { restaurant_id: order.restaurantId, delivery_tracking_token: body.trackingToken };
+      topic = `delivery:${body.trackingToken}`;
     }
 
     const token = await new SignJWT({ ...claims, role: "authenticated" })

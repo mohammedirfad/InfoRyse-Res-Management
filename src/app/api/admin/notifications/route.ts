@@ -32,6 +32,7 @@ export async function GET(req: Request) {
           orderNumber: true,
           customerName: true,
           totalCents: true,
+          orderType: true,
           createdAt: true,
           table: { select: { label: true } },
         },

@@ -43,7 +43,9 @@ export async function broadcastOrderEvent(payload: {
         tableId,
         tableLabel: order.table?.label ?? data.tableLabel ?? null,
         customerName: order.customerName ?? data.customerName ?? null,
+        orderType: order.orderType ?? data.orderType ?? null,
         status: order.status ?? "NEW",
+        deliveryStatus: order.deliveryStatus ?? data.deliveryStatus ?? null,
         totalCents: order.totalCents ?? data.totalCents ?? 0,
         createdAt: order.createdAt ?? data.createdAt ?? new Date().toISOString(),
       }
@@ -59,6 +61,7 @@ export async function broadcastOrderEvent(payload: {
     : {
         orderNumber: data.orderNumber,
         status: data.status,
+        deliveryStatus: data.deliveryStatus,
         // Guests attach bills to their table tab by session id; use the
         // canonical field name here (not the message-level `sessionId` alias).
         sessionId: data.tableSessionId ?? data.sessionId,
@@ -70,15 +73,31 @@ export async function broadcastOrderEvent(payload: {
         shareToken: payload.type === "bill_updated" ? data.shareToken : undefined,
       };
 
+  const { deliveryToken, ...restaurantData } = data;
+  const restaurantPayload = deliveryToken
+    ? { ...payload, data: restaurantData }
+    : payload;
   const messages = [
     // Keep the authenticated SSE channel as a fallback when Redis/WebSocket
     // is unavailable for a particular Vercel instance or deployment. Admin
     // clients use exactly one transport, so this does not duplicate alerts.
-    ...(hasSupabaseRealtime ? [{ topic: `restaurant:${payload.restaurantId}`, private: true, payload }] : []),
+    ...(hasSupabaseRealtime ? [{ topic: `restaurant:${payload.restaurantId}`, private: true, payload: restaurantPayload }] : []),
     ...(hasSupabaseRealtime && tableId ? [{
       topic: `table:${payload.restaurantId}:${tableId}`,
       private: true,
       payload: { restaurantId: payload.restaurantId, type: payload.type, data: publicData },
+    }] : []),
+    ...(hasSupabaseRealtime && deliveryToken ? [{
+      topic: `delivery:${deliveryToken}`,
+      private: true,
+      payload: {
+        type: payload.type,
+        data: {
+          orderNumber: data.orderNumber ?? order.orderNumber,
+          status: data.status ?? order.status ?? "NEW",
+          deliveryStatus: data.deliveryStatus ?? order.deliveryStatus ?? "AWAITING_CONFIRMATION",
+        },
+      },
     }] : []),
   ];
   // Settle every topic publish before returning. Promise.all would reject as

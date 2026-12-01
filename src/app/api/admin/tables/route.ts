@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const { restaurantId } = await requireFastRestaurantUser();
+    const now = new Date();
     const tables = await db.table.findMany({
       where: { restaurantId, deletedAt: null },
       orderBy: { label: "asc" },
@@ -17,12 +18,18 @@ export async function GET() {
         capacity: true,
         status: true,
         qrToken: true,
-        restaurant: { select: { slug: true } },
+        restaurant: { select: { slug: true, contactPhone: true } },
         sessions: {
           where: { status: "OPEN" },
           orderBy: { createdAt: "desc" },
           take: 1,
           select: { id: true },
+        },
+        reservations: {
+          where: { status: { in: ["BOOKED", "SEATED"] }, endsAt: { gt: now } },
+          orderBy: { startsAt: "asc" },
+          take: 1,
+          select: { id: true, customerName: true, customerPhone: true, guestCount: true, startsAt: true, endsAt: true, status: true },
         },
       },
     });
@@ -43,15 +50,18 @@ export async function GET() {
       const totals = activeSession ? totalsBySession.get(activeSession.id) : null;
       const activeOrderCount = totals?._count._all ?? 0;
       const hasActiveOrders = activeOrderCount > 0;
+      const reservation = t.reservations[0] ?? null;
 
       return {
         id: t.id,
         label: t.label,
         section: t.section,
         capacity: t.capacity,
-        status: hasActiveOrders ? "OCCUPIED" : t.status,
+        status: hasActiveOrders || reservation?.status === "SEATED" ? "OCCUPIED" : reservation ? "RESERVED" : t.status,
+        reservation: reservation ? { id: reservation.id, customerName: reservation.customerName, customerPhone: reservation.customerPhone, guestCount: reservation.guestCount, startsAt: reservation.startsAt, endsAt: reservation.endsAt } : null,
         qrToken: t.qrToken,
         menuUrl: buildCustomerMenuUrl(t.restaurant.slug, t.qrToken),
+        restaurantPhone: t.restaurant.contactPhone,
         hasActiveSession: Boolean(activeSession),
         activeOrderCount,
         activeSubtotalCents: totals?._sum.subtotalCents ?? 0,

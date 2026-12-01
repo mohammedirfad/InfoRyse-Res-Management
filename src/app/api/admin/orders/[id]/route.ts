@@ -16,6 +16,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     const body = Schema.parse(await req.json());
     const current = await db.order.findFirst({ where: { id: params.id, restaurantId }, include: { tableSession: true, items: true } });
     if (!current) return Response.json({ error: "Order not found" }, { status: 404 });
+    if (current.orderType === "DELIVERY") return Response.json({ error: "Edit delivery orders from Home Deliveries." }, { status: 409 });
     if (["COMPLETED", "CANCELLED"].includes(current.status) || current.tableSession?.status === "FINALIZED") return Response.json({ error: "A completed, cancelled, or billed order cannot be edited." }, { status: 409 });
     if (current.items.some((item) => item.servedQuantity > 0 || item.cancelledQuantity > 0)) return Response.json({ error: "This order has fulfillment activity. Finish the current items before editing it." }, { status: 409 });
     const menuItems = await db.menuItem.findMany({ where: { id: { in: body.items.map((i) => i.menuItemId) }, restaurantId, deletedAt: null } });

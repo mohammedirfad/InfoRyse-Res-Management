@@ -30,6 +30,21 @@ enum OrderStatus {
   CANCELLED
 }
 
+enum DeliveryStatus {
+  AWAITING_CONFIRMATION
+  CONFIRMED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum ReservationStatus {
+  BOOKED
+  SEATED
+  COMPLETED
+  CANCELLED
+}
+
 enum ServiceRequestStatus {
   PENDING
   IN_PROGRESS
@@ -87,6 +102,7 @@ model Restaurant {
   bills         Bill[]
   serviceRequests ServiceRequest[]
   supportTickets SupportTicket[]
+  reservations  TableReservation[]
 
   @@index([slug])
 }
@@ -176,6 +192,7 @@ model Table {
   sessions     TableSession[]
   bills        Bill[]
   serviceRequests ServiceRequest[]
+  reservations TableReservation[]
 
   @@index([restaurantId])
   @@unique([restaurantId, label])
@@ -201,6 +218,26 @@ model TableSession {
   serviceRequests ServiceRequest[]
 
   @@index([restaurantId, tableId, status])
+}
+
+model TableReservation {
+  id             String            @id @default(uuid())
+  restaurantId   String
+  restaurant     Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tableId        String
+  table          Table             @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  customerName   String
+  customerPhone  String
+  guestCount     Int
+  startsAt       DateTime
+  endsAt         DateTime
+  status         ReservationStatus @default(BOOKED)
+  idempotencyKey String            @unique
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@index([restaurantId, startsAt, status])
+  @@index([tableId, startsAt, endsAt, status])
 }
 
 model ServiceRequest {
@@ -236,6 +273,11 @@ model Order {
   customerName   String?
   customerPhone  String?
   status         OrderStatus @default(NEW)
+  deliveryStatus DeliveryStatus?
+  deliveryAddress String?
+  deliveryLatitude Float?
+  deliveryLongitude Float?
+  deliveryTrackingToken String? @unique
   subtotalCents  Int
   totalCents     Int
   idempotencyKey String      @unique
@@ -249,6 +291,7 @@ model Order {
 
   items          OrderItem[]
   statusHistory  OrderStatusHistory[]
+  deliveryStatusHistory OrderDeliveryStatusHistory[]
 
   @@index([restaurantId, status, createdAt])
   @@index([restaurantId, createdAt])
@@ -281,6 +324,17 @@ model OrderStatusHistory {
   createdAt DateTime    @default(now())
 
   @@index([orderId])
+}
+
+model OrderDeliveryStatusHistory {
+  id        String         @id @default(uuid())
+  orderId   String
+  order     Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status    DeliveryStatus
+  changedBy String?
+  createdAt DateTime       @default(now())
+
+  @@index([orderId, createdAt])
 }
 
 model Bill {

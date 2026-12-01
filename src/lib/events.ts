@@ -6,7 +6,9 @@ export type OrderEventType =
   | "order_updated"
   | "bill_updated"
   | "service_request_created"
-  | "service_request_updated";
+  | "service_request_updated"
+  | "reservation_created"
+  | "reservation_updated";
 
 export type OrderEventPayload = {
   restaurantId: string;
