@@ -15,6 +15,10 @@ export type SendEmailOptions = {
   text?: string;
 };
 
+export type EmailDeliveryResult = { success: boolean; error?: string; providerCode?: string | number };
+
+export type OtpEmailContent = { subject: string; html: string; text: string };
+
 function htmlToPlainText(html: string): string {
   return html
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
@@ -43,7 +47,7 @@ export async function sendEmail({
   subject,
   html,
   text,
-}: SendEmailOptions): Promise<{ success: boolean; error?: string }> {
+}: SendEmailOptions): Promise<EmailDeliveryResult> {
   try {
     const plainText = text || htmlToPlainText(html);
     const resendFrom = process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM;
@@ -51,18 +55,23 @@ export async function sendEmail({
       const from = resendFrom;
       const response = await resend.emails.send({ from, to, subject, html, text: plainText });
       if (response.error) {
-        console.error("[Email:Resend] Delivery failed:", response.error);
-        return { success: false, error: response.error.message };
+        const providerCode = "statusCode" in response.error ? (response.error as { statusCode?: number }).statusCode : undefined;
+        console.error("[Email:Resend] Delivery failed", { statusCode: providerCode, name: response.error.name });
+        return { success: false, error: response.error.message, providerCode };
       }
       if (!response.data?.id) return { success: false, error: "Resend did not confirm the message." };
       console.info(`[Email:Resend] Accepted message ${response.data.id} for ${to}`);
       return { success: true };
     }
     if (smtpUser && smtpPass) {
+      const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
+      const smtpPort = Number.parseInt(process.env.SMTP_PORT ?? "465", 10) || 465;
+      const smtpSecure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE.toLowerCase() === "true" : smtpPort === 465;
+      const smtpPassword = smtpHost.includes("gmail.com") ? smtpPass.replace(/\s+/g, "") : smtpPass;
       const transporter = nodemailer.createTransport({
-        service: "gmail", host: "smtp.gmail.com", port: 465, secure: true,
+        host: smtpHost, port: smtpPort, secure: smtpSecure,
         connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000,
-        auth: { user: smtpUser, pass: smtpPass.replace(/\s+/g, "") },
+        auth: { user: smtpUser, pass: smtpPassword },
       });
       const info = await transporter.sendMail({ from: DEFAULT_FROM, to, subject, html, text: plainText });
       console.info(`[Email:SMTP] Accepted message ${info.messageId} for ${to}`);
@@ -72,9 +81,39 @@ export async function sendEmail({
     if (resend && !resendFrom) return { success: false, error: "Set RESEND_FROM_EMAIL to a sender verified with Resend." };
     return { success: false, error: "Email is not configured. Set RESEND_API_KEY and RESEND_FROM_EMAIL, or SMTP_USER and SMTP_PASS." };
   } catch (err: any) {
-    console.error("[Email] Send exception:", err);
-    return { success: false, error: err?.message || "Failed to deliver email" };
+    const providerCode = err?.responseCode ?? err?.statusCode ?? err?.code;
+    const responseCode = Number(err?.responseCode);
+    const safeError = Number.isFinite(responseCode) && responseCode >= 400
+      ? `SMTP ${responseCode}: the mail server rejected delivery. Check the sender authentication and recipient address.`
+      : err?.code === "EAUTH"
+        ? "SMTP authentication failed. Check the mail username and app password."
+      : err?.code === "ETIMEDOUT" || err?.code === "ECONNECTION"
+        ? "The mail server timed out. Please retry in a moment."
+        : err?.message || "Failed to deliver email";
+    console.error("[Email] Send exception", { providerCode, message: safeError });
+    return { success: false, error: safeError, providerCode };
   }
+}
+
+function escapeEmailHtml(value: string) {
+  return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] ?? character);
+}
+
+export function buildAccountSetupOtpEmailHtml({
+  code, restaurantName, ownerName, ownerEmail, loginUrl,
+}: { code: string; restaurantName: string; ownerName: string; ownerEmail: string; loginUrl: string }) {
+  const safeRestaurant = escapeEmailHtml(restaurantName);
+  const safeName = escapeEmailHtml(ownerName);
+  const safeEmail = escapeEmailHtml(ownerEmail);
+  const safeLoginUrl = escapeEmailHtml(loginUrl);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Set up your InfoRyse account</title></head>
+<body style="margin:0;padding:28px;background:#f4f7f5;font-family:Arial,sans-serif;color:#17231c"><main style="max-width:520px;margin:auto;background:#fff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden">
+<header style="padding:28px;background:#132a1e;color:white"><p style="margin:0;color:#f5d98b;font-size:12px;font-weight:bold;letter-spacing:2px;text-transform:uppercase">Restaurant account setup</p><h1 style="margin:10px 0 0;font-size:24px">Welcome to InfoRyse</h1></header>
+<section style="padding:28px"><p>Hello ${safeName},</p><p>Your restaurant <strong>${safeRestaurant}</strong> is ready. Use this verification code to set your owner password:</p>
+<p style="margin:24px 0;padding:18px;text-align:center;border-radius:14px;background:#fef7df;color:#132a1e;font-family:monospace;font-size:34px;font-weight:bold;letter-spacing:8px">${escapeEmailHtml(code)}</p>
+<p style="font-size:13px;color:#64748b">This code expires in 15 minutes. Never share it. Login email: <strong>${safeEmail}</strong></p>
+<p style="margin:24px 0;text-align:center"><a href="${safeLoginUrl}" style="display:inline-block;padding:13px 22px;border-radius:12px;background:#132a1e;color:white;text-decoration:none;font-weight:bold">Open restaurant admin</a></p>
+<p style="font-size:13px;color:#64748b">On the login screen, choose <strong>Forgot password</strong>, enter this code, and set your password.</p></section></main></body></html>`;
 }
 /**
  * Generates an onboarding email with the shared admin URL and password-reset instructions.

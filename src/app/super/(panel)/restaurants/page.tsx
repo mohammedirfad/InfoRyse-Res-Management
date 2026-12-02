@@ -36,6 +36,7 @@ type CreatedCredentials = {
     email: string;
     loginUrl: string;
     emailSent: boolean;
+    emailError?: string | null;
   };
 };
 
@@ -64,6 +65,7 @@ export default function RestaurantsPage() {
 
   // Created credentials modal
   const [createdInfo, setCreatedInfo] = useState<CreatedCredentials | null>(null);
+  const [resendingSetup, setResendingSetup] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   // Selected restaurant drawer
@@ -91,6 +93,7 @@ export default function RestaurantsPage() {
     plan: "Pro",
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ page: String(page), limit: "25", status: statusFilter, search: search.trim() });
@@ -199,6 +202,19 @@ export default function RestaurantsPage() {
     }
   }
 
+  async function resendSetupCode() {
+    if (!createdInfo) return;
+    setResendingSetup(true);
+    try {
+      const response = await fetch(`/api/super/restaurants/${createdInfo.restaurant.id}/reset-access`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not send the setup code.");
+      setCreatedInfo((current) => current ? { ...current, credentials: { ...current.credentials, emailSent: true, emailError: null, email: data.email ?? current.credentials.email } } : current);
+    } catch (error) {
+      setCreatedInfo((current) => current ? { ...current, credentials: { ...current.credentials, emailSent: false, emailError: error instanceof Error ? error.message : "Could not send the setup code." } } : current);
+    } finally { setResendingSetup(false); }
+  }
+
   // Toggle active / suspend restaurant
   async function toggleStatus(r: Restaurant) {
     const action = r.isActive ? "Block / Suspend" : "Unblock / Reactivate";
@@ -292,6 +308,7 @@ export default function RestaurantsPage() {
   // Open Edit Owner Modal
   function openEditModal(r: Restaurant) {
     setEditResto(r);
+    setEditError(null);
     setEditData({
       name: r.name,
       ownerName: r.ownerName || r.users?.[0]?.name || "",
@@ -306,6 +323,7 @@ export default function RestaurantsPage() {
     e.preventDefault();
     if (!editResto) return;
     setSavingEdit(true);
+    setEditError(null);
 
     try {
       const res = await fetch(`/api/super/restaurants/${editResto.id}`, {
@@ -313,10 +331,12 @@ export default function RestaurantsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(editData),
       });
-      if (res.ok) {
-        setEditResto(null);
-        load();
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not update restaurant details.");
+      setEditResto(null);
+      void load();
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "Could not update restaurant details.");
     } finally {
       setSavingEdit(false);
     }
@@ -663,8 +683,8 @@ export default function RestaurantsPage() {
                 </p>
                 <p className="text-blue-800 leading-relaxed">
                   1. A tenant and secure owner account are created.<br />
-                  2. Login instructions are sent to the owner's email.<br />
-                  3. The owner changes the one-time password on first sign-in. Use the reset action if access is lost.
+                  2. A time-limited password setup OTP is sent to the owner's email.<br />
+                  3. The owner chooses Forgot password, verifies the OTP, and sets a password.
                 </p>
               </div>
 
@@ -700,8 +720,8 @@ export default function RestaurantsPage() {
               <h2 className="text-xl font-bold">Restaurant Onboarded Successfully!</h2>
               <p className="text-xs text-emerald-100 mt-1">
                 {createdInfo.credentials.emailSent
-                  ? `Onboarding email sent to ${createdInfo.credentials.email}`
-                  : `Onboarding email could not be sent. Send a reset email to ${createdInfo.credentials.email}.`}
+                  ? `Password setup code sent to ${createdInfo.credentials.email}`
+                  : `Restaurant created, but the setup email was not sent to ${createdInfo.credentials.email}.`}
               </p>
             </div>
 
@@ -741,16 +761,14 @@ export default function RestaurantsPage() {
                 </div>
               </div>
 
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 leading-relaxed">
-                🔒 <strong>Secure access:</strong> Owners set or reset their password through an email verification code.
+              <div className={`p-3 rounded-xl text-xs leading-relaxed ${createdInfo.credentials.emailSent ? "bg-amber-50 border border-amber-200 text-amber-900" : "bg-rose-50 border border-rose-200 text-rose-900"}`}>
+                <strong>{createdInfo.credentials.emailSent ? "Secure setup:" : "Email delivery error:"}</strong> {createdInfo.credentials.emailSent ? "The owner should choose Forgot password, enter the emailed code, then create a password. The code expires in 15 minutes." : createdInfo.credentials.emailError || "The mail provider did not confirm delivery."}
               </div>
 
-              <button
-                onClick={() => setCreatedInfo(null)}
-                className="w-full btn-primary bg-slate-900 hover:bg-slate-800 text-white justify-center py-3 rounded-xl font-bold"
-              >
-                Done
-              </button>
+              <div className="flex gap-3">
+                {!createdInfo.credentials.emailSent && <button disabled={resendingSetup} onClick={() => void resendSetupCode()} className="flex-1 rounded-xl border border-emerald-700 px-4 py-3 text-sm font-bold text-emerald-900 disabled:opacity-50">{resendingSetup ? "Sending…" : "Resend setup code"}</button>}
+                <button onClick={() => setCreatedInfo(null)} className="flex-1 btn-primary bg-slate-900 hover:bg-slate-800 text-white justify-center py-3 rounded-xl font-bold">Done</button>
+              </div>
             </div>
           </div>
         </div>
@@ -875,6 +893,7 @@ export default function RestaurantsPage() {
             </div>
 
             <form onSubmit={handleSaveEdit} className="p-6 space-y-4">
+              {editError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{editError}</p>}
               <div>
                 <label className="text-xs font-bold text-slate-700 mb-1 block">Restaurant Name</label>
                 <input

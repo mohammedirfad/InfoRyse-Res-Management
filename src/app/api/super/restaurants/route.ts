@@ -4,10 +4,12 @@ import { db } from "@/lib/db";
 import { requireSuperAdmin, tenantErrorResponse } from "@/lib/tenant";
 import { hashPassword } from "@/lib/auth";
 import { slugify } from "@/lib/slug";
-import { sendEmail, buildOnboardingEmailHtml } from "@/lib/email";
+import { buildAccountSetupOtpEmailHtml } from "@/lib/email";
+import { issueOtp } from "@/lib/auth";
 import { generateQrToken } from "@/lib/qr";
 import { getPublicAppUrl } from "@/lib/appUrl";
 import { unstable_cache, revalidateTag } from "next/cache";
+import { Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
 
@@ -76,7 +78,7 @@ async function uniqueSlug(name: string) {
 const BodySchema = z.object({
   name: z.string().trim().min(2, "Restaurant name must be at least 2 characters").max(100),
   ownerName: z.string().trim().min(2, "Owner name must be at least 2 characters"),
-  ownerEmail: z.string().trim().email("Please provide a valid email address"),
+  ownerEmail: z.string().trim().email("Please provide a valid email address").transform((email) => email.toLowerCase()),
   ownerPhone: z.string().trim().min(7, "Please provide a valid phone number").max(20).optional().or(z.literal("")),
   location: z.string().trim().min(2, "Location is required").max(120),
   plan: z.enum(["Basic", "Pro", "Premium", "Enterprise"]).default("Pro"),
@@ -88,13 +90,13 @@ export async function POST(req: Request) {
     const body = BodySchema.parse(await req.json());
 
     // Validate email uniqueness
-    const existingUser = await db.user.findUnique({
-      where: { email: body.ownerEmail.toLowerCase() },
+    const existingUser = await db.user.findFirst({
+      where: { email: { equals: body.ownerEmail, mode: "insensitive" } },
     });
     if (existingUser) {
       return Response.json(
-        { error: `An account with email "${body.ownerEmail}" already exists. Please use a different owner email.` },
-        { status: 400 }
+        { code: "OWNER_EMAIL_IN_USE", error: `An account with email "${body.ownerEmail}" already exists. Use that restaurant account or enter a different owner email.` },
+        { status: 409 }
       );
     }
 
@@ -104,7 +106,7 @@ export async function POST(req: Request) {
 
     const slug = await uniqueSlug(body.name);
 
-    const restaurant = await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+    const created = await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
       const r = await tx.restaurant.create({
         data: {
           name: body.name,
@@ -120,7 +122,7 @@ export async function POST(req: Request) {
 
       const passwordHash = await hashPassword(unissuedPassword);
 
-      await tx.user.create({
+      const owner = await tx.user.create({
         data: {
           email: body.ownerEmail.toLowerCase(),
           name: body.ownerName,
@@ -145,35 +147,33 @@ export async function POST(req: Request) {
         });
       }
 
-      return r;
+      return { restaurant: r, ownerId: owner.id };
     });
     revalidateTag("super-restaurants-stats");
 
     const loginUrl = `${getPublicAppUrl(req.url)}/admin/login`;
-
-    // Build & send high-end corporate onboarding email
-    const emailHtml = buildOnboardingEmailHtml({
-      restaurantName: restaurant.name,
-      ownerName: body.ownerName,
-      ownerEmail: body.ownerEmail.toLowerCase(),
-      loginUrl,
-      slug: restaurant.slug,
-    });
-
-    const emailResult = await sendEmail({
-      to: body.ownerEmail.toLowerCase(),
-      subject: `Welcome to InfoRyse: Administrative Access for ${restaurant.name}`,
-      html: emailHtml,
-      text: `Welcome ${body.ownerName}!\n\nYour restaurant "${restaurant.name}" has been created.\nRestaurant Admin URL: ${loginUrl}\nLogin email: ${body.ownerEmail}\n\nOpen the login page and select Forgot password to verify your email and set your password.`,
-    });
+    // Send the account setup OTP immediately, instead of asking the new owner
+    // to request a second email after onboarding.
+    let emailError: string | null = null;
+    try {
+      await issueOtp(created.ownerId, "PASSWORD_RESET", body.ownerEmail, (code) => ({
+        subject: `Your InfoRyse setup code for ${created.restaurant.name}`,
+        html: buildAccountSetupOtpEmailHtml({ code, restaurantName: created.restaurant.name, ownerName: body.ownerName, ownerEmail: body.ownerEmail, loginUrl }),
+        text: `Welcome ${body.ownerName}. Your restaurant ${created.restaurant.name} is ready. Use setup code ${code} within 15 minutes. Sign in at ${loginUrl}, choose Forgot password, and use this code to set your password. Login email: ${body.ownerEmail}.`,
+      }));
+    } catch (error) {
+      emailError = error instanceof Error ? error.message : "The setup email could not be sent.";
+      console.error("[super:restaurant:create] Account created but setup email failed", { restaurantId: created.restaurant.id, error: emailError });
+    }
 
     return Response.json(
       {
-        restaurant,
+        restaurant: created.restaurant,
         credentials: {
-          email: body.ownerEmail.toLowerCase(),
+          email: body.ownerEmail,
           loginUrl,
-          emailSent: emailResult.success,
+          emailSent: emailError === null,
+          emailError,
         },
       },
       { status: 201 }
@@ -181,6 +181,9 @@ export async function POST(req: Request) {
   } catch (err: any) {
     if (err instanceof z.ZodError) {
       return Response.json({ error: err.errors[0]?.message || "Validation failed" }, { status: 400 });
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      return Response.json({ code: "OWNER_EMAIL_IN_USE", error: "That email address is already assigned to an account. Use a different owner email." }, { status: 409 });
     }
     return tenantErrorResponse(err);
   }

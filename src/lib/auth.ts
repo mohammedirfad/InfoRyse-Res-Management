@@ -63,7 +63,7 @@ function generateOtp() {
   return String(Math.floor(100000 + Math.random() * 900000)); // 6 digits
 }
 
-export async function issueOtp(userId: string, purpose: string, userEmail?: string) {
+export async function issueOtp(userId: string, purpose: string, userEmail?: string, emailContent?: (code: string) => import("@/lib/email").OtpEmailContent) {
   const code = generateOtp();
   const codeHash = await bcrypt.hash(code, 10);
   const isPasswordReset = purpose === "PASSWORD_RESET";
@@ -82,7 +82,10 @@ export async function issueOtp(userId: string, purpose: string, userEmail?: stri
     const { sendEmail, buildOtpEmailHtml, buildPasswordResetEmailHtml } = await import("@/lib/email");
     let result: { success: boolean; error?: string };
     try {
-      result = isPasswordReset
+      const customEmail = emailContent?.(code);
+      result = customEmail
+        ? await sendEmail({ to: userEmail, ...customEmail })
+        : isPasswordReset
         ? await sendEmail({
           to: userEmail,
           subject: `Your InfoRyse Password Reset Code: ${code}`,
