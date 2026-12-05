@@ -78,8 +78,12 @@ export async function sendEmail({
       return { success: true };
     }
 
-    if (resend && !resendFrom) return { success: false, error: "Set RESEND_FROM_EMAIL to a sender verified with Resend." };
-    return { success: false, error: "Email is not configured. Set RESEND_API_KEY and RESEND_FROM_EMAIL, or SMTP_USER and SMTP_PASS." };
+    if (resend && !resendFrom) {
+      console.error("[Email] Resend API key is set but no verified sender address is configured.");
+      return { success: false, error: "Setup email could not be delivered. Configure an approved email sender for this deployment, then retry." };
+    }
+    console.error("[Email] No outbound email provider is configured for this deployment.");
+    return { success: false, error: "Setup email could not be delivered because outbound email is not configured for this deployment. Configure email, then retry." };
   } catch (err: any) {
     const providerCode = err?.responseCode ?? err?.statusCode ?? err?.code;
     const responseCode = Number(err?.responseCode);

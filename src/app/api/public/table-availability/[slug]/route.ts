@@ -6,7 +6,7 @@ export async function GET(request: Request, { params }: { params: { slug: string
   try {
     const restaurant = await db.restaurant.findUnique({
       where: { slug: params.slug },
-      select: { id: true, name: true, isActive: true, contactPhone: true },
+      select: { id: true, name: true, isActive: true, contactPhone: true, logoUrl: true, location: true },
     });
     if (!restaurant?.isActive) return Response.json({ error: "Restaurant not found." }, { status: 404 });
     const tables = await db.table.findMany({
@@ -47,7 +47,7 @@ export async function GET(request: Request, { params }: { params: { slug: string
       capacity: table.capacity,
       status: reservedIds.has(table.id) ? "RESERVED" : table.sessions.some((session) => occupiedSessions.has(session.id)) && slotStart.getTime() < Date.now() + 90 * 60_000 ? "OCCUPIED" : table.status === "OCCUPIED" && slotStart.getTime() >= Date.now() + 90 * 60_000 ? "AVAILABLE" : table.status,
     }));
-    return Response.json({ restaurant: { name: restaurant.name, contactPhone: restaurant.contactPhone }, tables: mapped, slotStart: slotStart.toISOString(), durationMinutes: 90 }, {
+    return Response.json({ restaurant: { name: restaurant.name, contactPhone: restaurant.contactPhone, logoUrl: restaurant.logoUrl, location: restaurant.location }, tables: mapped, slotStart: slotStart.toISOString(), durationMinutes: 90 }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {

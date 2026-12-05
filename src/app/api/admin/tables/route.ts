@@ -51,13 +51,16 @@ export async function GET() {
       const activeOrderCount = totals?._count._all ?? 0;
       const hasActiveOrders = activeOrderCount > 0;
       const reservation = t.reservations[0] ?? null;
+      const reservationIsActive = Boolean(reservation && reservation.startsAt <= now && reservation.endsAt > now);
 
       return {
         id: t.id,
         label: t.label,
         section: t.section,
         capacity: t.capacity,
-        status: hasActiveOrders || reservation?.status === "SEATED" ? "OCCUPIED" : reservation ? "RESERVED" : t.status,
+        // A future booking is shown in the detail panel, but must not make the table
+        // look reserved for the current service period.
+        status: hasActiveOrders || reservation?.status === "SEATED" ? "OCCUPIED" : reservationIsActive ? "RESERVED" : t.status,
         reservation: reservation ? { id: reservation.id, customerName: reservation.customerName, customerPhone: reservation.customerPhone, guestCount: reservation.guestCount, startsAt: reservation.startsAt, endsAt: reservation.endsAt } : null,
         qrToken: t.qrToken,
         menuUrl: buildCustomerMenuUrl(t.restaurant.slug, t.qrToken),
