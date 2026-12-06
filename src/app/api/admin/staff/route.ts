@@ -33,8 +33,8 @@ const CreateSchema = z.object({
   name: z.string().trim().min(2, "Name is required"),
   email: z.string().trim().email("Valid email required"),
   phone: z.string().trim().optional(),
-  role: z.enum(["OWNER", "STAFF"]).default("STAFF"),
-  password: z.string().min(6, "Password must be at least 6 characters").default("Staff@1234"),
+  role: z.enum(["OWNER", "STAFF", "KITCHEN"]).default("STAFF"),
+  password: z.string().min(12, "Use a temporary password with at least 12 characters"),
 });
 
 export async function POST(req: Request) {

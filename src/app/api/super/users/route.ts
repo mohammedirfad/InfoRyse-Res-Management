@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     const role = requestUrl.searchParams.get("role");
     const search = (requestUrl.searchParams.get("search") || "").trim();
     const where: any = {};
-    if (["SUPER_ADMIN", "OWNER", "STAFF"].includes(role || "")) where.role = role;
+    if (["SUPER_ADMIN", "OWNER", "STAFF", "KITCHEN"].includes(role || "")) where.role = role;
     if (search) where.OR = [
       { name: { contains: search, mode: "insensitive" } },
       { email: { contains: search, mode: "insensitive" } },

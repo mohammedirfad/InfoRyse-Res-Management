@@ -12,6 +12,7 @@ enum Role {
   SUPER_ADMIN
   OWNER
   STAFF
+  KITCHEN
 }
 
 enum TableStatus {
@@ -119,6 +120,7 @@ model User {
   restaurant         Restaurant? @relation(fields: [restaurantId], references: [id])
   supportTickets     SupportTicket[] @relation("SupportTicketCreator")
   supportMessages    SupportTicketMessage[] @relation("SupportMessageAuthor")
+  kitchenOrders      Order[] @relation("KitchenOrderClaim")
   createdAt          DateTime @default(now())
 
   @@index([restaurantId])
@@ -278,6 +280,9 @@ model Order {
   deliveryLatitude Float?
   deliveryLongitude Float?
   deliveryTrackingToken String? @unique
+  kitchenClaimedById String?
+  kitchenClaimedBy User? @relation("KitchenOrderClaim", fields: [kitchenClaimedById], references: [id], onDelete: SetNull)
+  kitchenClaimedAt DateTime?
   subtotalCents  Int
   totalCents     Int
   idempotencyKey String      @unique
@@ -297,6 +302,7 @@ model Order {
   @@index([restaurantId, status, createdAt])
   @@index([restaurantId, createdAt])
   @@index([restaurantId, updatedAt(sort: Desc)])
+  @@index([restaurantId, status, kitchenClaimedAt])
   @@index([tableSessionId])
   @@index([tableSessionId, createdAt])
   @@unique([restaurantId, orderNumber])

@@ -2,7 +2,8 @@ import { randomUUID } from "crypto";
 import { SignJWT } from "jose";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
+import { requireKitchenUser, requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
+import { getSession } from "@/lib/auth";
 import { checkSharedRateLimit } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,8 @@ export async function POST(request: Request) {
     let claims: Record<string, string>;
     let topic: string;
     if (body.scope === "restaurant") {
-      const session = await requireRestaurantUser();
+      const currentSession = await getSession();
+      const session = currentSession?.role === "KITCHEN" ? await requireKitchenUser() : await requireRestaurantUser();
       const limit = await checkSharedRateLimit(`realtime-token:user:${session.userId}`, 60, 5 * 60_000);
       if (!limit.allowed) return Response.json({ error: "Too many realtime reconnects" }, { status: 429 });
       claims = { restaurant_id: session.restaurantId };

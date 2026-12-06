@@ -9,7 +9,7 @@ type UserRecord = {
   name: string | null;
   email: string;
   phone: string | null;
-  role: "SUPER_ADMIN" | "OWNER" | "STAFF";
+  role: "SUPER_ADMIN" | "OWNER" | "STAFF" | "KITCHEN";
   restaurantId: string | null;
   restaurant?: { id: string; name: string; slug: string; isActive: boolean } | null;
   createdAt: string;
@@ -19,6 +19,7 @@ const ROLE_META: Record<string, { bg: string; color: string; label: string }> = 
   SUPER_ADMIN: { bg: "bg-purple-100", color: "text-purple-800", label: "Super Admin" },
   OWNER:       { bg: "bg-blue-100",   color: "text-blue-800",   label: "Restaurant Owner" },
   STAFF:       { bg: "bg-emerald-100",  color: "text-emerald-800",  label: "Restaurant Staff" },
+  KITCHEN:     { bg: "bg-sky-100", color: "text-sky-800", label: "Kitchen Team" },
 };
 
 type UsersPayload = { users: UserRecord[]; pagination: { page: number; total: number; totalPages: number }; roleCounts: Record<string, number> };
@@ -98,6 +99,7 @@ export default function SuperUsersPage() {
               { id: "SUPER_ADMIN", label: "Super Admins", cnt: roleCounts.SUPER_ADMIN ?? 0 },
               { id: "OWNER", label: "Owners", cnt: roleCounts.OWNER ?? 0 },
               { id: "STAFF", label: "Staff", cnt: roleCounts.STAFF ?? 0 },
+              { id: "KITCHEN", label: "Kitchen", cnt: roleCounts.KITCHEN ?? 0 },
             ].map(({ id, label, cnt }) => (
               <button
                 key={id}

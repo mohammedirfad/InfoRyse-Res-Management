@@ -10,7 +10,7 @@ type StaffMember = {
   name: string | null;
   email: string;
   phone: string | null;
-  role: "OWNER" | "STAFF";
+  role: "OWNER" | "STAFF" | "KITCHEN";
   createdAt: string;
 };
 
@@ -22,7 +22,7 @@ export default function StaffPage() {
     name: "",
     email: "",
     phone: "",
-    role: "STAFF" as "OWNER" | "STAFF",
+    role: "STAFF" as "OWNER" | "STAFF" | "KITCHEN",
     password: "",
   });
   const [submitting, setSubmitting] = useState(false);
@@ -65,7 +65,7 @@ export default function StaffPage() {
           email: form.email.trim().toLowerCase(),
           phone: form.phone.trim() || undefined,
           role: form.role,
-          password: form.password.trim() || "Staff@1234",
+          password: form.password,
         }),
       });
 
@@ -187,7 +187,8 @@ export default function StaffPage() {
                   value={form.role}
                   onChange={(e) => setForm({ ...form, role: e.target.value as any })}
                 >
-                  <option value="STAFF">Staff / Captain / Kitchen</option>
+                  <option value="STAFF">Restaurant Staff</option>
+                  <option value="KITCHEN">Kitchen Team</option>
                   <option value="OWNER">Co-Owner / Manager</option>
                 </select>
               </div>
@@ -195,7 +196,9 @@ export default function StaffPage() {
                 <label className="text-xs font-bold text-slate-700 mb-1 block">Initial Password</label>
                 <input
                   className="input font-mono"
-                  placeholder="Default: Staff@1234"
+                  placeholder="Temporary password (12+ characters)"
+                  minLength={12}
+                  required
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
                 />
@@ -278,10 +281,12 @@ export default function StaffPage() {
                       className={`badge text-xs font-bold ${
                         s.role === "OWNER"
                           ? "bg-amber-100 text-amber-800 border border-amber-200"
-                          : "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                          : s.role === "KITCHEN"
+                            ? "bg-sky-100 text-sky-800 border border-sky-200"
+                            : "bg-emerald-100 text-emerald-800 border border-emerald-200"
                       }`}
                     >
-                      {s.role === "OWNER" ? "Owner / Admin" : "Staff"}
+                      {s.role === "OWNER" ? "Owner / Admin" : s.role === "KITCHEN" ? "Kitchen Team" : "Staff"}
                     </span>
                   </td>
                   <td>

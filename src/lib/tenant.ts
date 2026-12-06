@@ -61,6 +61,20 @@ export async function requireRestaurantUser() {
   return { userId: session.userId, role: session.role, restaurantId: session.restaurantId };
 }
 
+/** Kitchen accounts receive access only to their restaurant's KDS APIs. */
+export async function requireKitchenUser() {
+  const session = await getSession();
+  if (!session || session.role !== "KITCHEN" || !session.restaurantId) {
+    throw new ForbiddenError("Kitchen access is required");
+  }
+  const user = await db.user.findFirst({
+    where: { id: session.userId, role: "KITCHEN", restaurantId: session.restaurantId },
+    select: { id: true, restaurant: { select: { isActive: true } } },
+  });
+  if (!user || !user.restaurant?.isActive) throw new ForbiddenError("Kitchen account is inactive");
+  return { userId: user.id, role: "KITCHEN" as const, restaurantId: session.restaurantId };
+}
+
 /** For /super/* routes only. */
 export async function requireSuperAdmin() {
   const session = await getSession();

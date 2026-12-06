@@ -12,9 +12,12 @@ const secret = new TextEncoder().encode(configuredSecret || "dev-only-insecure-s
 
 export type SessionPayload = {
   userId: string;
-  role: "SUPER_ADMIN" | "OWNER" | "STAFF";
+  role: "SUPER_ADMIN" | "OWNER" | "STAFF" | "KITCHEN";
   restaurantId: string | null;
 };
+
+const DEFAULT_SESSION_TTL_SECONDS = 60 * 60 * 12;
+const KITCHEN_SESSION_TTL_SECONDS = 60 * 60 * 24;
 
 export async function hashPassword(plain: string) {
   return bcrypt.hash(plain, 12);
@@ -27,10 +30,11 @@ export async function verifyPassword(plain: string, hash: string) {
 // --- Session cookie (HTTP-only, signed JWT) ---------------------------------
 
 export async function createSession(payload: SessionPayload) {
+  const ttlSeconds = payload.role === "KITCHEN" ? KITCHEN_SESSION_TTL_SECONDS : DEFAULT_SESSION_TTL_SECONDS;
   const token = await new SignJWT(payload)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime("12h")
+    .setExpirationTime(`${ttlSeconds}s`)
     .sign(secret);
 
   cookies().set(SESSION_COOKIE, token, {
@@ -38,7 +42,7 @@ export async function createSession(payload: SessionPayload) {
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: 60 * 60 * 12,
+    maxAge: ttlSeconds,
   });
 }
 
