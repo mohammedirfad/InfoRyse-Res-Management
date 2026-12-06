@@ -10,7 +10,7 @@ import { LandingPage } from "../[qrToken]/landing";
 
 type Item = { id: string; name: string; description: string | null; priceCents: number; imageUrl: string | null; isAvailable: boolean; isVeg: boolean; isBestseller?: boolean; isPopular?: boolean; isChefsPick?: boolean; isTodaySpecial?: boolean };
 type Category = { id: string; name: string; menuItems: Item[] };
-type DeliveryOrder = { orderNumber: number; status: string; deliveryStatus: string | null; totalCents: number; createdAt: string; restaurant: { name: string } };
+type DeliveryOrder = { orderNumber: number; status: string; deliveryStatus: string | null; totalCents: number; createdAt: string; restaurant: { name: string }; bill?: { billNumber: number; totalCents: number; paymentStatus: string; shareToken: string | null } | null };
 type MenuPayload = { restaurant: { name: string; openNow: boolean; logoUrl: string | null; contactPhone: string | null; discountActive: boolean; discountPercent: number; discountName: string | null }; categories: Category[] };
 
 const money = (cents: number) => `₹${(cents / 100).toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
@@ -206,7 +206,7 @@ export default function HomeDeliveryPage() {
     return <main className="min-h-screen bg-[#fbf8f1] px-4 py-8"><section className="mx-auto max-w-xl rounded-3xl bg-white p-6 shadow-lg sm:p-8">
       <p className="text-xs font-bold uppercase tracking-[.22em] text-emerald-700">{order?.restaurant.name ?? menu?.restaurant.name ?? "Home delivery"}</p>
       <h1 className="mt-2 text-2xl font-black text-[#132A1E]">{delivered ? "Order delivered" : cancelled ? "Order cancelled" : "Your delivery order"}</h1>
-      <p className="mt-2 text-sm text-slate-600">{order ? `Order #${order.orderNumber} · ${money(order.totalCents)}` : "Loading your order status…"}</p>
+      <p className="mt-2 text-sm text-slate-600">{order ? `Order #${order.orderNumber} · ${money(order.bill?.totalCents ?? order.totalCents)}` : "Loading your order status…"}</p>
       {order && !cancelled && <div className="mt-7 space-y-5">{stages.map((stage, index) => {
         const done = delivered || index <= activeIndex;
         return <div key={stage.key} className="flex gap-3">
@@ -215,7 +215,8 @@ export default function HomeDeliveryPage() {
         </div>;
       })}</div>}
       {order?.deliveryStatus === "AWAITING_CONFIRMATION" && <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Your order is waiting for the restaurant to confirm. Keep your phone available.</p>}
-      <div className="mt-6 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900"><strong>Cash on delivery:</strong> Pay {money(order?.totalCents ?? totalCents)} when your order arrives.</div>
+      <div className="mt-6 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900"><strong>Cash on delivery:</strong> Pay {money(order?.bill?.totalCents ?? order?.totalCents ?? totalCents)} when your order arrives.</div>
+      {order?.bill?.shareToken && <a href={`/bill/${encodeURIComponent(order.bill.shareToken)}`} target="_blank" rel="noreferrer" className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white p-4 text-sm font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-50"><span>View bill #{order.bill.billNumber} · {money(order.bill.totalCents)}</span><span>Open bill →</span></a>}
       <p className="mt-4 flex items-center gap-2 text-xs text-slate-400"><Clock3 size={14} />Live updates enabled. This page checks again if the connection drops.</p>
       {menu?.restaurant.contactPhone && <a className="mt-6 inline-flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold text-[#132A1E]" href={`tel:${menu.restaurant.contactPhone}`}><Phone size={16} /> Call restaurant</a>}
       <button onClick={() => { setTrackingToken(""); setOrder(null); }} className="mt-6 block text-sm font-bold text-emerald-800">Back to menu</button>

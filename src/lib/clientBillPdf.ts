@@ -114,7 +114,7 @@ export function createBillPdfBytes(bill: BillPdfData, billQr: BillQrMatrix, upiQ
       }
       y = 718;
       addText(`BILL #${bill.billNumber}`, left, y, 13, true);
-      addText(`TABLE ${printable(bill.tableLabel)}`, 390, y, 11, true);
+      addText(`${bill.tableLabel.startsWith("Delivery #") ? "DELIVERY ORDER" : "TABLE"} ${printable(bill.tableLabel.replace(/^Delivery /, ""))}`, 390, y, 11, true);
       y -= 18;
       const dateText = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(bill.paidAt ?? bill.createdAt));
       addText(`Date: ${dateText}`, left, y, 9, false, "0.28 0.34 0.30");

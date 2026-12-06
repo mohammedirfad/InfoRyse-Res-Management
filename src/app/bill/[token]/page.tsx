@@ -17,6 +17,7 @@ export default async function DigitalBillPage({ params }: { params: { token: str
     include: { restaurant: { select: { name: true, contactPhone: true, location: true, gstin: true, logoUrl: true, upiPaymentId: true } } },
   });
   if (!bill) notFound();
+  const isDeliveryBill = bill.tableLabel.startsWith("Delivery #");
 
   const billUrl = `${getPublicAppUrl()}/bill/${encodeURIComponent(params.token)}`;
   const qr = QRCode.create(billUrl, { errorCorrectionLevel: "M" });
@@ -80,7 +81,7 @@ export default async function DigitalBillPage({ params }: { params: { token: str
 
         <section className="space-y-5 p-5 sm:p-7">
           <div className="grid grid-cols-2 gap-3 border-b border-dashed border-stone-300 pb-4 text-sm">
-            <div><p className="text-xs text-stone-500">Table</p><p className="font-semibold">{bill.tableLabel}</p></div>
+            <div><p className="text-xs text-stone-500">{isDeliveryBill ? "Delivery order" : "Table"}</p><p className="font-semibold">{bill.tableLabel}</p></div>
             <div className="text-right"><p className="text-xs text-stone-500">Date & time</p><p className="font-semibold">{new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(bill.paidAt ?? bill.createdAt)}</p></div>
             {bill.customerName && <div><p className="text-xs text-stone-500">Customer</p><p className="font-semibold">{capitalizeInitials(bill.customerName)}</p></div>}
             <div className={bill.customerName ? "text-right" : "col-span-2"}><p className="text-xs text-stone-500">Payment</p><p className="font-semibold">{bill.paymentMethod} · {bill.paymentStatus}</p></div>

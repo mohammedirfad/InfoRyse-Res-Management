@@ -22,6 +22,10 @@ export async function POST(request: Request, { params }: { params: { id: string 
       select: { id: true, orderNumber: true, status: true, deliveryStatus: true, deliveryTrackingToken: true },
     });
     if (!order) return Response.json({ error: "Delivery order not found." }, { status: 404 });
+    if (deliveryStatus === "OUT_FOR_DELIVERY") {
+      const bill = await db.bill.findFirst({ where: { restaurantId, deliveryOrderId: order.id }, select: { id: true } });
+      if (!bill) return Response.json({ error: "Generate and save the delivery bill before dispatching this order." }, { status: 409 });
+    }
     if (!transition.fromStatus.includes(order.status) || !transition.fromDelivery.includes(order.deliveryStatus ?? "")) {
       return Response.json({ error: `This delivery cannot move from ${order.deliveryStatus ?? order.status} to ${deliveryStatus}. Refresh and try again.` }, { status: 409 });
     }

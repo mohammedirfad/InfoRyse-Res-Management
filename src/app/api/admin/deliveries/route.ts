@@ -47,9 +47,10 @@ export async function GET(request: Request) {
         deliveryStatus: true, status: true, paymentMethod: true, subtotalCents: true,
         totalCents: true, createdAt: true,
         items: { select: { nameSnapshot: true, quantity: true, priceCentsSnapshot: true } },
+        deliveryBill: { select: { id: true, billNumber: true, totalCents: true, paymentStatus: true, shareToken: true } },
       },
     }), db.order.count({ where })]);
-    return Response.json({ orders, page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) }, { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json({ orders: orders.map(({ deliveryBill, ...order }) => ({ ...order, bill: deliveryBill })), page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return tenantErrorResponse(error);
   }
