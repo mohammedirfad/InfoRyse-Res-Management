@@ -10,8 +10,20 @@ export async function GET(request: Request) {
     const history = params.get("view") === "history";
     const type = params.get("type") ?? "ALL";
     const search = (params.get("q") ?? "").trim().slice(0, 80);
-    const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
-    const pageSize = 40;
+    const cursorValue = params.get("cursor");
+    let cursor: { id: string; createdAt: Date } | null = null;
+    if (cursorValue) {
+      try {
+        if (cursorValue.length > 512) throw new Error("invalid");
+        const parsed = JSON.parse(Buffer.from(cursorValue, "base64url").toString("utf8"));
+        const createdAt = new Date(parsed?.createdAt);
+        if (typeof parsed?.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.id) || !Number.isFinite(createdAt.getTime())) throw new Error("invalid");
+        cursor = { id: parsed.id, createdAt };
+      } catch {
+        return Response.json({ error: "Invalid order cursor. Refresh the kitchen board." }, { status: 400 });
+      }
+    }
+    const pageSize = 20;
     const allowedTypes = ["DINE_IN", "TAKEAWAY", "DELIVERY"];
     const where: any = {
       restaurantId,
@@ -32,7 +44,8 @@ export async function GET(request: Request) {
       ] }];
     }
     if (search) {
-      const orderNumber = Number.parseInt(search.replace(/^#/, ""), 10);
+      const numberSearch = search.replace(/^#/, "");
+      const orderNumber = /^\d+$/.test(numberSearch) ? Number.parseInt(numberSearch, 10) : Number.NaN;
       where.AND = [...(where.AND ?? []), { OR: [
         ...(Number.isFinite(orderNumber) ? [{ orderNumber }] : []),
         { customerName: { contains: search, mode: "insensitive" } },
@@ -41,14 +54,18 @@ export async function GET(request: Request) {
         { items: { some: { nameSnapshot: { contains: search, mode: "insensitive" } } } },
       ] }];
     }
-    const [orders, total] = await Promise.all([
-      db.order.findMany({
+    if (cursor) {
+      where.AND = [...(where.AND ?? []), { OR: [
+        { createdAt: { lt: cursor.createdAt } },
+        { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+      ] }];
+    }
+    const queriedOrders = await db.order.findMany({
         where,
-        // Keep newly arrived NEW tickets at the front so they stay visible
-        // when the board has enough active tickets to paginate.
-        orderBy: [{ status: "asc" }, { createdAt: "desc" }, { orderNumber: "desc" }],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
+        // Immutable keyset ordering prevents status updates from moving a
+        // ticket across cursor pages while staff are working the board.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: pageSize + 1,
         select: {
           id: true, orderNumber: true, orderType: true, status: true, deliveryStatus: true,
           customerName: true, customerPhone: true, notes: true, totalCents: true, createdAt: true,
@@ -58,9 +75,9 @@ export async function GET(request: Request) {
           kitchenClaimedBy: { select: { id: true, name: true } },
           statusHistory: { orderBy: { createdAt: "desc" }, take: 6, select: { status: true, changedBy: true, createdAt: true } },
         },
-      }),
-      db.order.count({ where }),
-    ]);
+      });
+    const hasMore = queriedOrders.length > pageSize;
+    const orders = queriedOrders.slice(0, pageSize);
     const actorIds = [...new Set(orders.flatMap((order) => order.statusHistory.map((entry) => entry.changedBy).filter((id): id is string => Boolean(id))))];
     const actors = actorIds.length ? await db.user.findMany({ where: { id: { in: actorIds }, restaurantId }, select: { id: true, name: true } }) : [];
     const actorNames = new Map(actors.map((actor) => [actor.id, actor.name || "Kitchen staff"]));
@@ -73,7 +90,11 @@ export async function GET(request: Request) {
         changedBy: entry.changedBy ? actorNames.get(entry.changedBy) ?? "Former team member" : "System",
       })),
     }));
-    return Response.json({ orders: result, page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) }, { headers: { "Cache-Control": "private, no-store" } });
+    const lastOrder = orders.at(-1);
+    const nextCursor = hasMore && lastOrder
+      ? Buffer.from(JSON.stringify({ id: lastOrder.id, createdAt: lastOrder.createdAt.toISOString() })).toString("base64url")
+      : null;
+    return Response.json({ orders: result, pageSize, hasMore, nextCursor }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return tenantErrorResponse(error);
   }

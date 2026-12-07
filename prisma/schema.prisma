@@ -301,6 +301,7 @@ model Order {
 
   @@index([restaurantId, status, createdAt])
   @@index([restaurantId, createdAt])
+  @@index([restaurantId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([restaurantId, updatedAt(sort: Desc)])
   @@index([restaurantId, status, kitchenClaimedAt])
   @@index([tableSessionId])

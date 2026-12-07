@@ -67,22 +67,25 @@ export default function KitchenDisplayPage() {
   const [search, setSearch] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [error, setError] = useState("");
   const [arrivals, setArrivals] = useState<{ id: string; orderNumber: number; label: string }[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalOrders, setTotalOrders] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const soundRef = useRef<AudioContext | null>(null);
   const soundEnabledRef = useRef(false);
   const knownOrders = useRef(new Set<string>());
   const alertedOrderIds = useRef(new Set<string>());
+  const ordersRef = useRef<KitchenOrder[]>([]);
+  const scrollSentinelRef = useRef<HTMLDivElement | null>(null);
+  const queryKeyRef = useRef("");
   const lastLoadAt = useRef(0);
   const loadSequence = useRef(0);
-  const loadRef = useRef<(quiet?: boolean) => Promise<void>>(async () => {});
+  const loadRef = useRef<(quiet?: boolean, cursor?: string | null, append?: boolean) => Promise<void>>(async () => {});
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
   useEffect(() => {
@@ -90,7 +93,12 @@ export default function KitchenDisplayPage() {
     return () => window.clearTimeout(timer);
   }, [search]);
   useEffect(() => { soundEnabledRef.current = soundEnabled; }, [soundEnabled]);
-  useEffect(() => { setPage(1); }, [kind, debouncedSearch, showHistory]);
+  useEffect(() => { ordersRef.current = orders; }, [orders]);
+  useEffect(() => {
+    queryKeyRef.current = `${kind}|${debouncedSearch}|${showHistory ? "history" : "active"}`;
+    setNextCursor(null);
+    setHasMore(false);
+  }, [kind, debouncedSearch, showHistory]);
 
   const announceOrder = useCallback((orderId: string, orderNumber: number, label: string) => {
     if (alertedOrderIds.current.has(orderId)) return;
@@ -105,27 +113,39 @@ export default function KitchenDisplayPage() {
     }
   }, []);
 
-  const load = useCallback(async (quiet = false) => {
+  const load = useCallback(async (quiet = false, cursor: string | null = null, append = false) => {
     const sequence = ++loadSequence.current;
-    if (!quiet) setLoading(true);
+    if (append) setLoadingMore(true);
+    else if (!quiet) setLoading(true);
     try {
-      const params = new URLSearchParams({ type: kind, q: debouncedSearch, view: showHistory ? "history" : "active", page: String(page) });
+      const params = new URLSearchParams({ type: kind, q: debouncedSearch, view: showHistory ? "history" : "active" });
+      if (cursor) params.set("cursor", cursor);
       const response = await fetch(`/api/kitchen/orders?${params}`, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not load kitchen orders.");
       if (sequence !== loadSequence.current) return;
       const incoming = (body.orders ?? []) as KitchenOrder[];
-      setTotalPages(Math.max(1, Number(body.totalPages) || 1));
+      setHasMore(Boolean(body.hasMore));
+      if (append || !quiet || ordersRef.current.length <= 20) setNextCursor(body.nextCursor ?? null);
       if (!showHistory) {
-        setTotalOrders(Math.max(0, Number(body.total) || 0));
         const previousLoadAt = lastLoadAt.current;
-        const arrivals = incoming.filter((order) => !knownOrders.current.has(order.id)
+        const arrivals = append ? [] : incoming.filter((order) => !knownOrders.current.has(order.id)
           && previousLoadAt > 0 && new Date(order.createdAt).getTime() >= previousLoadAt - 1500
           && !(order.orderType === "DELIVERY" && order.deliveryStatus !== "CONFIRMED"));
         for (const order of arrivals) announceOrder(order.id, order.orderNumber, order.orderType === "DELIVERY" ? "Home delivery" : order.orderType === "TAKEAWAY" ? "Takeaway" : order.table?.label || "Dine in");
-        knownOrders.current = new Set(incoming.map((order) => order.id));
-        setOrders(incoming);
-      } else setHistory(incoming);
+        knownOrders.current = new Set([...knownOrders.current, ...incoming.map((order) => order.id)]);
+        setOrders((current) => {
+          if (!append && !quiet) return incoming;
+          const combined = new Map(current.map((order) => [order.id, order]));
+          incoming.forEach((order) => combined.set(order.id, order));
+          return [...combined.values()].sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime() || right.id.localeCompare(left.id));
+        });
+      } else setHistory((current) => {
+        if (!append) return incoming;
+        const combined = new Map(current.map((order) => [order.id, order]));
+        incoming.forEach((order) => combined.set(order.id, order));
+        return [...combined.values()];
+      });
       lastLoadAt.current = Date.now();
       setError("");
       setLastUpdated(new Date());
@@ -133,11 +153,27 @@ export default function KitchenDisplayPage() {
       if (sequence !== loadSequence.current) return;
       setError(cause instanceof Error ? cause.message : "Could not load kitchen orders.");
     } finally {
-      if (sequence === loadSequence.current) setLoading(false);
+      if (sequence === loadSequence.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
-  }, [kind, debouncedSearch, showHistory, page, announceOrder]);
+  }, [kind, debouncedSearch, showHistory, announceOrder]);
 
   useEffect(() => { loadRef.current = load; }, [load]);
+
+  useEffect(() => {
+    const element = scrollSentinelRef.current;
+    if (!element || !hasMore || loadingMore || loading) return;
+    const observedQueryKey = `${kind}|${debouncedSearch}|${showHistory ? "history" : "active"}`;
+    const observer = new IntersectionObserver((entries) => {
+      if (queryKeyRef.current === observedQueryKey && entries.some((entry) => entry.isIntersecting) && nextCursor) {
+        void loadRef.current(true, nextCursor, true);
+      }
+    }, { rootMargin: "320px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [kind, debouncedSearch, showHistory, hasMore, loadingMore, loading, nextCursor]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -153,6 +189,18 @@ export default function KitchenDisplayPage() {
       }
       if (event.type === "order_updated" && data.orderId && data.orderType === "DELIVERY" && data.deliveryStatus === "CONFIRMED") {
         announceOrder(data.orderId, Number(data.orderNumber), "Confirmed home delivery");
+      }
+      if (event.type === "order_updated" && data.orderId) {
+        const terminal = ["COMPLETED", "CANCELLED"].includes(data.status)
+          || ["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"].includes(data.deliveryStatus);
+        if (terminal) {
+          setOrders((current) => current.filter((item) => item.id !== data.orderId));
+          knownOrders.current.delete(data.orderId);
+        } else {
+          setOrders((current) => current.map((item) => item.id === data.orderId
+            ? { ...item, status: data.status ?? item.status, deliveryStatus: data.deliveryStatus ?? item.deliveryStatus }
+            : item));
+        }
       }
       if (["order_created", "order_updated"].includes(event.type)) void loadRef.current(true);
     }, setConnected).then((unsubscribe) => {
@@ -241,8 +289,8 @@ export default function KitchenDisplayPage() {
           <label className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-slate-400 transition focus-within:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-100 lg:max-w-sm"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order, guest, dish or table" className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400" /></label>
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"><button onClick={() => setShowHistory(false)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${!showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Active orders <span className="ml-1 text-xs">{totalOrders}</span></button><button onClick={() => setShowHistory(true)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Recent history</button></div>
-          {!showHistory && <div className="flex gap-2 text-xs font-bold"><span className="rounded-full bg-slate-100 px-3 py-2">In progress {activeOrders.length}</span><span className="rounded-full bg-emerald-100 px-3 py-2 text-emerald-900">Ready {readyOrders.length}</span><span className="self-center text-slate-500">{orders.length} shown</span></div>}
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"><button onClick={() => setShowHistory(false)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${!showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Active orders <span className="ml-1 text-xs">{orders.length}{!showHistory && hasMore ? "+" : ""}</span></button><button onClick={() => setShowHistory(true)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Recent history <span className="ml-1 text-xs">{history.length}{showHistory && hasMore ? "+" : ""}</span></button></div>
+          {!showHistory && <div className="flex gap-2 text-xs font-bold"><span className="rounded-full bg-slate-100 px-3 py-2">In progress {activeOrders.length}</span><span className="rounded-full bg-emerald-100 px-3 py-2 text-emerald-900">Ready {readyOrders.length}</span><span className="self-center text-slate-500">{hasMore ? "Scroll for more" : "All loaded"}</span></div>}
         </div>
       </div>
       {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{error}</div>}
@@ -251,7 +299,7 @@ export default function KitchenDisplayPage() {
         <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">Ready for pickup / service</h2><span className="text-xs font-semibold text-slate-500">Admin or dispatch team completes handoff</span></div>{readyOrders.map((order) => renderCard(order))}{!readyOrders.length && <EmptyBoard text="Ready orders will appear here." />}</section>
         {staleOrders.length > 0 && <section className="space-y-3"><div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"><div><h2 className="text-sm font-extrabold text-amber-950">Needs review</h2><p className="text-xs text-amber-900/80">Active over 2 hours</p></div><span className="rounded-full bg-amber-200 px-2.5 py-1 text-xs font-black text-amber-950">{staleOrders.length}</span></div>{staleOrders.map((order) => renderCard(order))}</section>}
       </div>}
-      {totalPages > 1 && <nav aria-label="Kitchen order pages" className="flex items-center justify-center gap-3"><button disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold disabled:opacity-40">Previous</button><span className="text-sm font-semibold text-slate-600">Page {page} of {totalPages}</span><button disabled={page >= totalPages} onClick={() => setPage((value) => Math.min(totalPages, value + 1))} className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold disabled:opacity-40">Next</button></nav>}
+      {hasMore && <div ref={scrollSentinelRef} className="flex min-h-14 items-center justify-center text-sm font-semibold text-slate-500">{loadingMore ? <span className="flex items-center gap-2"><RefreshCw size={16} className="animate-spin" />Loading 20 more orders…</span> : "Scroll to load more orders"}</div>}
       <p className="flex items-center justify-center gap-2 pb-4 text-center text-xs text-slate-500"><MapPin size={13} />Orders are separated by service type. Delivery orders appear after restaurant confirmation.</p>
     </section>
   </main>;
