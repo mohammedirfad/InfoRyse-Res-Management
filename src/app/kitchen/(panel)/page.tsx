@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChefHat, Clock3, History, MapPin, Phone, RefreshCw, Search, Truck, Utensils, Wifi, WifiOff } from "lucide-react";
+import { Bell, BellOff, Check, ChefHat, Clock3, History, MapPin, Phone, RefreshCw, Search, Truck, Utensils, Wifi, WifiOff, X } from "lucide-react";
 import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
 
 type KitchenOrder = {
@@ -31,7 +31,33 @@ const nextStep: Record<string, { status: "ACCEPTED" | "PREPARING" | "READY"; lab
 
 function elapsed(date: string) {
   const minutes = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 60_000));
-  return minutes < 1 ? "Just arrived" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  if (minutes < 1) return "Just arrived";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ${minutes % 60}m` : `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+const STALE_ORDER_MS = 2 * 60 * 60 * 1000;
+function isStaleOrder(order: KitchenOrder) {
+  return Date.now() - new Date(order.createdAt).getTime() >= STALE_ORDER_MS;
+}
+
+function playKitchenChime(context: AudioContext) {
+  if (context.state !== "running") return;
+  const start = context.currentTime;
+  [880, 1174].forEach((frequency, index) => {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const at = start + index * 0.16;
+    oscillator.type = "sine";
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(0.12, at + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.42);
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start(at);
+    oscillator.stop(at + 0.44);
+  });
 }
 
 export default function KitchenDisplayPage() {
@@ -43,12 +69,18 @@ export default function KitchenDisplayPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(false);
   const [error, setError] = useState("");
+  const [arrivals, setArrivals] = useState<{ id: string; orderNumber: number; label: string }[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [totalOrders, setTotalOrders] = useState(0);
   const soundRef = useRef<AudioContext | null>(null);
+  const soundEnabledRef = useRef(false);
   const knownOrders = useRef(new Set<string>());
+  const alertedOrderIds = useRef(new Set<string>());
+  const lastLoadAt = useRef(0);
   const loadSequence = useRef(0);
   const loadRef = useRef<(quiet?: boolean) => Promise<void>>(async () => {});
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -57,7 +89,21 @@ export default function KitchenDisplayPage() {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
     return () => window.clearTimeout(timer);
   }, [search]);
+  useEffect(() => { soundEnabledRef.current = soundEnabled; }, [soundEnabled]);
   useEffect(() => { setPage(1); }, [kind, debouncedSearch, showHistory]);
+
+  const announceOrder = useCallback((orderId: string, orderNumber: number, label: string) => {
+    if (alertedOrderIds.current.has(orderId)) return;
+    alertedOrderIds.current.add(orderId);
+    setArrivals((current) => [...current.filter((item) => item.id !== orderId), { id: orderId, orderNumber, label }].slice(-5));
+    if (soundEnabledRef.current && soundRef.current) {
+      if (soundRef.current.state === "running") playKitchenChime(soundRef.current);
+      else void soundRef.current.resume().then(() => playKitchenChime(soundRef.current!)).catch(() => {});
+    }
+    if (document.visibilityState === "hidden" && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification(`New kitchen order #${orderNumber}`, { body: label, icon: "/icon.svg", tag: `kitchen-order-${orderId}` });
+    }
+  }, []);
 
   const load = useCallback(async (quiet = false) => {
     const sequence = ++loadSequence.current;
@@ -71,25 +117,16 @@ export default function KitchenDisplayPage() {
       const incoming = (body.orders ?? []) as KitchenOrder[];
       setTotalPages(Math.max(1, Number(body.totalPages) || 1));
       if (!showHistory) {
-        const arrivals = incoming.filter((order) => !knownOrders.current.has(order.id));
-        if (knownOrders.current.size && arrivals.length) {
-          try {
-            const context = soundRef.current ?? new AudioContext();
-            soundRef.current = context;
-            if (context.state === "suspended") void context.resume();
-            const oscillator = context.createOscillator();
-            const gain = context.createGain();
-            oscillator.frequency.value = 880;
-            gain.gain.setValueAtTime(0.08, context.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.35);
-            oscillator.connect(gain).connect(context.destination);
-            oscillator.start();
-            oscillator.stop(context.currentTime + 0.35);
-          } catch { /* Browser audio may require a user gesture. */ }
-        }
+        setTotalOrders(Math.max(0, Number(body.total) || 0));
+        const previousLoadAt = lastLoadAt.current;
+        const arrivals = incoming.filter((order) => !knownOrders.current.has(order.id)
+          && previousLoadAt > 0 && new Date(order.createdAt).getTime() >= previousLoadAt - 1500
+          && !(order.orderType === "DELIVERY" && order.deliveryStatus !== "CONFIRMED"));
+        for (const order of arrivals) announceOrder(order.id, order.orderNumber, order.orderType === "DELIVERY" ? "Home delivery" : order.orderType === "TAKEAWAY" ? "Takeaway" : order.table?.label || "Dine in");
         knownOrders.current = new Set(incoming.map((order) => order.id));
         setOrders(incoming);
       } else setHistory(incoming);
+      lastLoadAt.current = Date.now();
       setError("");
       setLastUpdated(new Date());
     } catch (cause) {
@@ -98,7 +135,7 @@ export default function KitchenDisplayPage() {
     } finally {
       if (sequence === loadSequence.current) setLoading(false);
     }
-  }, [kind, debouncedSearch, showHistory, page]);
+  }, [kind, debouncedSearch, showHistory, page, announceOrder]);
 
   useEffect(() => { loadRef.current = load; }, [load]);
 
@@ -107,6 +144,16 @@ export default function KitchenDisplayPage() {
     let stop: (() => void) | null = null;
     let active = true;
     void subscribeBrowserRealtime({ scope: "restaurant" }, (event) => {
+      const data = event.data ?? {};
+      const order = data.order ?? data;
+      if (event.type === "order_created" && order.id && order.orderNumber
+        && !(order.orderType === "DELIVERY" && order.deliveryStatus !== "CONFIRMED")) {
+        const label = order.orderType === "DELIVERY" ? "Home delivery" : order.orderType === "TAKEAWAY" ? "Takeaway" : order.table?.label || "Dine in";
+        announceOrder(order.id, Number(order.orderNumber), label);
+      }
+      if (event.type === "order_updated" && data.orderId && data.orderType === "DELIVERY" && data.deliveryStatus === "CONFIRMED") {
+        announceOrder(data.orderId, Number(data.orderNumber), "Confirmed home delivery");
+      }
       if (["order_created", "order_updated"].includes(event.type)) void loadRef.current(true);
     }, setConnected).then((unsubscribe) => {
       if (!active) unsubscribe?.(); else stop = unsubscribe;
@@ -115,10 +162,27 @@ export default function KitchenDisplayPage() {
     const focus = () => { if (document.visibilityState === "visible") void loadRef.current(true); };
     document.addEventListener("visibilitychange", focus);
     return () => { active = false; stop?.(); window.clearInterval(poll); document.removeEventListener("visibilitychange", focus); };
-  }, []);
+  }, [announceOrder]);
 
-  const activeOrders = useMemo(() => orders.filter((order) => order.status !== "READY"), [orders]);
-  const readyOrders = useMemo(() => orders.filter((order) => order.status === "READY"), [orders]);
+  const enableSound = async () => {
+    try {
+      const context = soundRef.current ?? new AudioContext();
+      soundRef.current = context;
+      await context.resume();
+      if (context.state !== "running") throw new Error("Your browser could not enable audio. Check device sound settings.");
+      setSoundEnabled(true);
+      playKitchenChime(context);
+      if (typeof Notification !== "undefined" && Notification.permission === "default") {
+        void Notification.requestPermission();
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not enable kitchen sound.");
+    }
+  };
+
+  const staleOrders = useMemo(() => orders.filter(isStaleOrder), [orders]);
+  const activeOrders = useMemo(() => orders.filter((order) => order.status !== "READY" && !isStaleOrder(order)), [orders]);
+  const readyOrders = useMemo(() => orders.filter((order) => order.status === "READY" && !isStaleOrder(order)), [orders]);
 
   const updateStatus = async (order: KitchenOrder) => {
     const next = nextStep[order.status];
@@ -141,12 +205,12 @@ export default function KitchenDisplayPage() {
   const renderCard = (order: KitchenOrder, archived = false) => {
     const action = nextStep[order.status];
     const orderLabel = order.orderType === "DINE_IN" ? order.table?.label || "Dine in" : order.orderType === "TAKEAWAY" ? "Takeaway" : "Home delivery";
-    return <article key={order.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <header className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
+    return <article key={order.id} className={`animate-slide-up overflow-hidden rounded-2xl border bg-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-md ${arrivals.some((item) => item.id === order.id) ? "border-amber-400 ring-2 ring-amber-200" : "border-slate-200"}`}>
+      <header className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3.5">
         <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="text-lg font-black text-slate-950">#{order.orderNumber}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${order.status === "READY" ? "bg-emerald-100 text-emerald-800" : order.status === "PREPARING" ? "bg-amber-100 text-amber-900" : "bg-sky-100 text-sky-900"}`}>{order.status.replaceAll("_", " ")}</span></div><p className="mt-1 flex items-center gap-1 text-xs font-semibold text-slate-500"><Clock3 size={13} />{elapsed(order.createdAt)} <span className="px-1">·</span>{new Date(order.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</p></div>
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700">{order.orderType === "DELIVERY" ? <Truck size={14} /> : <Utensils size={14} />}{orderLabel}</span>
       </header>
-      <div className="grid gap-4 p-4 sm:grid-cols-[1fr_auto]">
+      <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:p-5">
         <div>
           {(order.customerName || order.customerPhone) && <p className="mb-2 text-sm font-semibold text-slate-700">{order.customerName || "Customer"}{order.customerPhone && <a className="ml-2 inline-flex items-center gap-1 text-emerald-800" href={`tel:${order.customerPhone}`}><Phone size={13} />{order.customerPhone}</a>}</p>}
           <ul className="space-y-2">{order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => <li key={item.id} className="flex justify-between gap-3 text-sm"><span className="font-semibold text-slate-900">{item.quantity - item.cancelledQuantity} × {item.nameSnapshot}</span><span className="shrink-0 text-slate-500">₹{Math.round(item.priceCentsSnapshot / 100)}</span></li>)}</ul>
@@ -162,28 +226,30 @@ export default function KitchenDisplayPage() {
     </article>;
   };
 
-  return <main className="min-h-screen bg-slate-100 text-slate-900">
+  return <main className="min-h-screen bg-[#f3f6f5] font-sans text-slate-900">
     <header className="sticky top-0 z-20 border-b border-emerald-900 bg-emerald-950 text-white shadow-lg">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-400 text-emerald-950"><ChefHat size={24} /></span><div><p className="text-[10px] font-black uppercase tracking-[.2em] text-amber-300">Kitchen display</p><h1 className="text-lg font-black sm:text-xl">Kitchen orders</h1></div><span className={`ml-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${connected ? "bg-emerald-800 text-emerald-100" : "bg-white/10 text-white/80"}`}>{connected ? <Wifi size={13} /> : <WifiOff size={13} />}{connected ? "Live" : "Reconnecting"}</span></div>
-        <div className="flex items-center gap-3 text-xs text-emerald-100"><span className="hidden sm:block">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Connecting…"}</span><button onClick={() => void load()} aria-label="Refresh orders" className="grid h-10 w-10 place-items-center rounded-xl border border-white/20 hover:bg-white/10"><RefreshCw size={17} className={loading ? "animate-spin" : ""} /></button><form action="/api/auth/logout" method="POST"><button className="rounded-xl border border-white/20 px-3 py-2 font-bold hover:bg-white/10">Sign out</button></form></div>
+      <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+        <div className="flex min-w-0 items-center gap-3"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-amber-400 text-emerald-950 shadow-inner"><ChefHat size={24} /></span><div className="min-w-0"><p className="text-[10px] font-black uppercase tracking-[.22em] text-amber-300">Kitchen display system</p><h1 className="truncate text-lg font-extrabold tracking-tight sm:text-xl">Live order board</h1></div><span className={`ml-1 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-bold ${connected ? "bg-emerald-800 text-emerald-100" : "bg-white/10 text-white/80"}`}>{connected ? <Wifi size={13} /> : <WifiOff size={13} />}{connected ? "Live sync" : "Sync retrying"}</span></div>
+        <div className="flex items-center gap-2 text-xs text-emerald-100 sm:gap-3"><span className="hidden sm:block">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Connecting…"}</span><button onClick={() => void enableSound()} aria-label={soundEnabled ? "Kitchen sound enabled" : "Enable kitchen sound"} aria-pressed={soundEnabled} title={soundEnabled ? "Kitchen sound is enabled" : "Enable kitchen order sound"} className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border px-3 font-bold transition hover:bg-white/10 ${soundEnabled ? "border-emerald-400/50 text-emerald-100" : "border-amber-300/60 text-amber-200"}`}>{soundEnabled ? <Bell size={16} /> : <BellOff size={16} />}<span className="hidden sm:inline">{soundEnabled ? "Sound on" : "Enable sound"}</span></button><button onClick={() => void load()} aria-label="Refresh orders" className="grid h-10 w-10 place-items-center rounded-xl border border-white/20 transition hover:bg-white/10"><RefreshCw size={17} className={loading ? "animate-spin" : ""} /></button><form action="/api/auth/logout" method="POST"><button className="rounded-xl border border-white/20 px-3 py-2.5 font-bold transition hover:bg-white/10">Sign out</button></form></div>
       </div>
     </header>
-    <section className="mx-auto max-w-[1600px] space-y-5 px-4 py-5 sm:px-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="mx-auto max-w-[1680px] space-y-5 px-4 py-5 sm:px-6 lg:px-8">
+      {arrivals.length > 0 && <div role="status" aria-live="polite" className="animate-slide-up rounded-2xl border border-amber-300 bg-amber-50 p-3 text-amber-950 shadow-sm sm:p-4"><div className="mb-2 flex items-center justify-between"><p className="flex items-center gap-2 font-extrabold"><Bell size={17} />New kitchen orders <span className="rounded-full bg-amber-200 px-2 py-0.5 text-xs">{arrivals.length}</span></p><button onClick={() => setArrivals([])} className="text-xs font-bold text-amber-900 underline decoration-amber-400 underline-offset-2">Dismiss all</button></div><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{arrivals.map((item) => <div key={item.id} className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white/80 px-3 py-2.5"><div className="min-w-0"><p className="truncate text-sm font-extrabold">Order #{item.orderNumber}</p><p className="truncate text-xs text-amber-900/80">{item.label}</p></div><button onClick={() => { setShowHistory(false); setKind("ALL"); setSearch(String(item.orderNumber)); setArrivals((current) => current.filter((alert) => alert.id !== item.id)); }} className="min-h-9 shrink-0 rounded-lg bg-emerald-950 px-3 text-xs font-bold text-white transition hover:bg-emerald-800">Open</button><button onClick={() => setArrivals((current) => current.filter((alert) => alert.id !== item.id))} aria-label={`Dismiss order ${item.orderNumber}`} className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-amber-900 transition hover:bg-amber-100"><X size={16} /></button></div>)}</div></div>}
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div className="flex flex-wrap gap-2">{(Object.keys(kindLabels) as OrderKind[]).map((key) => <button key={key} onClick={() => setKind(key)} className={`rounded-xl px-4 py-2.5 text-sm font-bold transition ${kind === key ? "bg-emerald-950 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{kindLabels[key]}</button>)}</div>
-          <label className="flex min-h-11 min-w-64 items-center gap-2 rounded-xl border border-slate-200 px-3 text-slate-400 lg:w-80"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Order, guest, dish or table" className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400" /></label>
+          <div className="flex gap-2 overflow-x-auto pb-1">{(Object.keys(kindLabels) as OrderKind[]).map((key) => <button key={key} onClick={() => setKind(key)} className={`min-h-11 shrink-0 rounded-xl px-4 text-sm font-bold transition duration-150 ${kind === key ? "bg-emerald-950 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{kindLabels[key]}</button>)}</div>
+          <label className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-slate-400 transition focus-within:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-100 lg:max-w-sm"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order, guest, dish or table" className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400" /></label>
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"><button onClick={() => setShowHistory(false)} className={`rounded-lg px-3 py-2 text-sm font-bold ${!showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Active orders <span className="ml-1 text-xs">{orders.length}</span></button><button onClick={() => setShowHistory(true)} className={`rounded-lg px-3 py-2 text-sm font-bold ${showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Recent history</button></div>
-          {!showHistory && <div className="flex gap-2 text-xs font-bold"><span className="rounded-full bg-slate-100 px-3 py-2">In progress {activeOrders.length}</span><span className="rounded-full bg-emerald-100 px-3 py-2 text-emerald-900">Ready {readyOrders.length}</span></div>}
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"><button onClick={() => setShowHistory(false)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${!showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Active orders <span className="ml-1 text-xs">{totalOrders}</span></button><button onClick={() => setShowHistory(true)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Recent history</button></div>
+          {!showHistory && <div className="flex gap-2 text-xs font-bold"><span className="rounded-full bg-slate-100 px-3 py-2">In progress {activeOrders.length}</span><span className="rounded-full bg-emerald-100 px-3 py-2 text-emerald-900">Ready {readyOrders.length}</span><span className="self-center text-slate-500">{orders.length} shown</span></div>}
         </div>
       </div>
       {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{error}</div>}
-      {loading && !orders.length && !history.length ? <div className="grid min-h-64 place-items-center rounded-2xl border border-slate-200 bg-white text-sm font-semibold text-slate-500"><span className="flex items-center gap-2"><RefreshCw size={17} className="animate-spin" />Loading kitchen orders…</span></div> : showHistory ? <div className="grid gap-4 xl:grid-cols-2">{history.map((order) => renderCard(order, true))}{!history.length && <EmptyBoard text="No recent completed orders." />}</div> : <div className="grid items-start gap-5 xl:grid-cols-2">
+      {loading && !orders.length && !history.length ? <div className="grid min-h-64 place-items-center rounded-2xl border border-slate-200 bg-white text-sm font-semibold text-slate-500"><span className="flex items-center gap-2"><RefreshCw size={17} className="animate-spin" />Loading kitchen orders…</span></div> : showHistory ? <div className="grid gap-4 xl:grid-cols-2">{history.map((order) => renderCard(order, true))}{!history.length && <EmptyBoard text="No recent completed orders." />}</div> : <div className={`grid items-start gap-5 ${staleOrders.length ? "xl:grid-cols-3" : "xl:grid-cols-2"}`}>
         <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">In progress</h2><span className="text-xs font-semibold text-slate-500">Accept → Preparing</span></div>{activeOrders.map((order) => renderCard(order))}{!activeOrders.length && <EmptyBoard text="No orders waiting in the kitchen." />}</section>
         <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">Ready for pickup / service</h2><span className="text-xs font-semibold text-slate-500">Admin or dispatch team completes handoff</span></div>{readyOrders.map((order) => renderCard(order))}{!readyOrders.length && <EmptyBoard text="Ready orders will appear here." />}</section>
+        {staleOrders.length > 0 && <section className="space-y-3"><div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"><div><h2 className="text-sm font-extrabold text-amber-950">Needs review</h2><p className="text-xs text-amber-900/80">Active over 2 hours</p></div><span className="rounded-full bg-amber-200 px-2.5 py-1 text-xs font-black text-amber-950">{staleOrders.length}</span></div>{staleOrders.map((order) => renderCard(order))}</section>}
       </div>}
       {totalPages > 1 && <nav aria-label="Kitchen order pages" className="flex items-center justify-center gap-3"><button disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold disabled:opacity-40">Previous</button><span className="text-sm font-semibold text-slate-600">Page {page} of {totalPages}</span><button disabled={page >= totalPages} onClick={() => setPage((value) => Math.min(totalPages, value + 1))} className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold disabled:opacity-40">Next</button></nav>}
       <p className="flex items-center justify-center gap-2 pb-4 text-center text-xs text-slate-500"><MapPin size={13} />Orders are separated by service type. Delivery orders appear after restaurant confirmation.</p>

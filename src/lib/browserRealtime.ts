@@ -23,36 +23,22 @@ export async function subscribeBrowserRealtime(
   let pendingHeartbeatRef: string | null = null;
   let lastHeartbeatAckAt = 0;
   let isConnected = false;
-  let initialConfig: TokenResponse | null = null;
-
-  try {
-    const response = await fetch("/api/realtime-token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(scope),
-      cache: "no-store",
-    });
-    if (!response.ok) return null;
-    initialConfig = await response.json() as TokenResponse;
-  } catch {
-    return null;
-  }
+  onConnection?.(false);
 
   const connect = async () => {
     if (stopped || document.visibilityState === "hidden") return;
     try {
-      let config = initialConfig;
-      if (config) initialConfig = null;
-      else {
-        const response = await fetch("/api/realtime-token", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(scope),
-          cache: "no-store",
-        });
-        if (!response.ok) throw new Error("Realtime credentials unavailable");
-        config = await response.json() as TokenResponse;
+      const response = await fetch("/api/realtime-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(scope),
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        console.warn(`[realtime] token request failed (${response.status}); will retry`);
+        throw new Error("Realtime credentials unavailable");
       }
+      const config = await response.json() as TokenResponse;
       if (stopped) return;
       const endpoint = new URL("/realtime/v1/websocket", config.url);
       endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";

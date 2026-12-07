@@ -44,7 +44,9 @@ export async function GET(request: Request) {
     const [orders, total] = await Promise.all([
       db.order.findMany({
         where,
-        orderBy: [{ createdAt: "asc" }, { orderNumber: "asc" }],
+        // Keep newly arrived NEW tickets at the front so they stay visible
+        // when the board has enough active tickets to paginate.
+        orderBy: [{ status: "asc" }, { createdAt: "desc" }, { orderNumber: "desc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         select: {
