@@ -68,9 +68,9 @@ export async function GET(request: Request) {
         take: pageSize + 1,
         select: {
           id: true, orderNumber: true, orderType: true, status: true, deliveryStatus: true,
-          customerName: true, customerPhone: true, notes: true, totalCents: true, createdAt: true,
+          customerName: true, customerPhone: true, notes: true, createdAt: true,
           table: { select: { label: true } },
-          items: { select: { id: true, nameSnapshot: true, quantity: true, priceCentsSnapshot: true, cancelledQuantity: true } },
+          items: { select: { id: true, nameSnapshot: true, quantity: true, cancelledQuantity: true } },
           kitchenClaimedAt: true,
           kitchenClaimedBy: { select: { id: true, name: true } },
           statusHistory: { orderBy: { createdAt: "desc" }, take: 6, select: { status: true, changedBy: true, createdAt: true } },

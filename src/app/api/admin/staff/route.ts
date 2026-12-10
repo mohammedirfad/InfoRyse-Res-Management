@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireFastRestaurantUser, requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
 import { hashPassword } from "@/lib/auth";
+import { buildStaffTemporaryPasswordEmailHtml, sendEmail } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +36,6 @@ const CreateSchema = z.object({
   email: z.string().trim().email("Valid email required"),
   phone: z.string().trim().optional(),
   role: z.enum(["OWNER", "STAFF", "KITCHEN"]).default("STAFF"),
-  password: z.string().min(12, "Use a temporary password with at least 12 characters"),
 });
 
 export async function POST(req: Request) {
@@ -52,7 +53,14 @@ export async function POST(req: Request) {
       return Response.json({ error: "A user with this email already exists." }, { status: 400 });
     }
 
-    const passwordHash = await hashPassword(body.password);
+    const restaurant = await db.restaurant.findUnique({ where: { id: restaurantId }, select: { name: true } });
+    if (!restaurant) return Response.json({ error: "Restaurant not found." }, { status: 404 });
+
+    // Generate the one-time credential server-side so admins do not choose or
+    // reuse weak passwords. The account is forced through password change on
+    // the first successful login.
+    const temporaryPassword = randomBytes(18).toString("base64url");
+    const passwordHash = await hashPassword(temporaryPassword);
     const user = await db.user.create({
       data: {
         restaurantId,
@@ -73,7 +81,26 @@ export async function POST(req: Request) {
       },
     });
 
-    return Response.json({ staff: user }, { status: 201 });
+    const appUrl = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "https://app.inforyse.com")).replace(/\/$/, "");
+    const loginUrl = `${appUrl}${body.role === "KITCHEN" ? "/kitchen/login" : "/admin/login"}`;
+    const emailResult = await sendEmail({
+      to: user.email,
+      subject: `Your ${restaurant.name} InfoRyse login`,
+      html: buildStaffTemporaryPasswordEmailHtml({
+        name: body.name,
+        restaurantName: restaurant.name,
+        email: user.email,
+        password: temporaryPassword,
+        loginUrl,
+      }),
+      text: `Hello ${body.name},\n\nYour InfoRyse account for ${restaurant.name} is ready.\nLogin: ${loginUrl}\nEmail: ${user.email}\nTemporary password: ${temporaryPassword}\n\nYou must change this temporary password immediately after your first sign-in. Do not forward this email.`,
+    });
+    if (!emailResult.success) {
+      await db.user.delete({ where: { id: user.id } });
+      return Response.json({ error: emailResult.error || "Could not deliver the staff login email. Check the configured email provider and retry." }, { status: 502 });
+    }
+
+    return Response.json({ staff: user, emailSent: true }, { status: 201 });
   } catch (err: any) {
     if (err instanceof z.ZodError) {
       return Response.json({ error: err.errors[0]?.message || "Validation failed" }, { status: 400 });

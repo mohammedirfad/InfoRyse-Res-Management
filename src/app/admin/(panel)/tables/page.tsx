@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import {
-  Plus, Download, Printer, Share2, RefreshCw, X,
+  Plus, Download, Printer, Share2, RefreshCw, X, BellRing,
   Users, Wifi, QrCode, CheckCircle, AlertCircle,
   Clock, Wrench, LayoutGrid, List, ChevronRight, Phone
 } from "lucide-react";
@@ -11,6 +11,7 @@ import { cachedJson, fetchJsonCached, invalidateCache, peekCache } from "@/lib/c
 type Table = {
   id: string; label: string; section: string | null;
   status: string; capacity?: number | null; menuUrl?: string; restaurantPhone?: string | null;
+  newOrderCount?: number; pendingBillRequestCount?: number;
   reservation?: { id: string; customerName: string; customerPhone: string; guestCount: number; startsAt: string; endsAt: string } | null;
 };
 
@@ -65,7 +66,7 @@ export default function TablesPage() {
   useEffect(() => {
     const refresh = (event: Event) => {
       const type = (event as CustomEvent<{ type?: string }>).detail?.type;
-      if (type === "reservation_created" || type === "reservation_updated" || type === "resync") {
+      if (["reservation_created", "reservation_updated", "service_request_created", "service_request_updated", "order_created", "order_updated", "bill_updated", "resync"].includes(type ?? "")) {
         invalidateCache("admin:/api/admin/tables");
         void load(true);
       }
@@ -289,6 +290,7 @@ export default function TablesPage() {
                             style={{ width: 76, height: 76 }}>
                             {/* Status dot top-right */}
                             <div className={`absolute -top-1 -right-1 h-3.5 w-3.5 rounded-full border-2 border-white ${meta.dot}`} />
+                            {(t.newOrderCount ?? 0) > 0 || (t.pendingBillRequestCount ?? 0) > 0 ? <span className="absolute -right-3 -bottom-2 inline-flex min-h-5 items-center gap-1 rounded-full border-2 border-white bg-rose-600 px-1.5 text-[9px] font-black text-white shadow-sm"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />{(t.newOrderCount ?? 0) + (t.pendingBillRequestCount ?? 0)}</span> : null}
                             <span className="text-base font-extrabold">{t.label}</span>
                             {t.capacity && <span className="text-[9px] text-white/70 mt-0.5">{t.capacity} seats</span>}
                             {t.status === "OCCUPIED" && (
@@ -320,7 +322,7 @@ export default function TablesPage() {
                     const meta = STATUS[t.status] ?? STATUS.AVAILABLE;
                     return (
                       <tr key={t.id} onClick={() => openTable(t)} className="cursor-pointer hover:bg-gray-50/60 transition-colors">
-                        <td className="font-bold text-gray-900">{t.label}</td>
+                        <td className="font-bold text-gray-900"><span className="inline-flex items-center gap-2">{t.label}{(t.newOrderCount ?? 0) > 0 && <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white">{t.newOrderCount} new</span>}{(t.pendingBillRequestCount ?? 0) > 0 && <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white"><BellRing size={11} />{t.pendingBillRequestCount} bill</span>}</span></td>
                         <td className="text-gray-500">{t.section ?? "—"}</td>
                         <td className="text-gray-500">{t.capacity ? `${t.capacity} seats` : "—"}</td>
                         <td>

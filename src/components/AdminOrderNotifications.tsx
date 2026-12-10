@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Bell, Check, ReceiptText, Volume2, VolumeX, X } from "lucide-react";
 import { formatDate, formatRupees, formatTime } from "@/lib/utils";
 import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
@@ -59,10 +59,7 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
   const soundEnabledRef = useRef(true);
   const seen = useRef(new Set<string>());
   const audio = useRef<AudioContext | null>(null);
-  const pathname = usePathname();
   const router = useRouter();
-  const pathnameRef = useRef(pathname);
-  pathnameRef.current = pathname;
 
   const chime = useCallback(async () => {
     try {
@@ -116,6 +113,13 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
         setSoundEnabled(soundEnabledRef.current);
       }
     } catch { /* Ignore unavailable browser storage. */ }
+    const syncSoundSetting = (event: StorageEvent) => {
+      if (event.key !== "inforyse_admin_order_sound" || event.newValue === null) return;
+      const enabled = event.newValue === "true";
+      soundEnabledRef.current = enabled;
+      setSoundEnabled(enabled);
+    };
+    window.addEventListener("storage", syncSoundSetting);
     cursor.current = new Date(Date.now() - 60000).toISOString();
     let disposed = false;
     let needsResync = false;
@@ -140,6 +144,10 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
     let browserRealtimeRejected = false;
     let redisFallback = false;
     const knownServiceRequestIds = new Set<string>();
+    const announcedServiceRequestIds = new Set<string>();
+    const processedEventAt = new Map<string, number>();
+    const tabId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const crossTab = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("inforyse-admin-restaurant-events") : null;
     const useRedisWebSocket = realtimeTransport === "redis-ws";
     const remember = (order: IncomingOrder) => {
       if (!order?.id || seen.current.has(order.id)) return;
@@ -148,11 +156,11 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
       seen.current = new Set(trimmed);
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed)); } catch { /* ignore */ }
       setOrders((current) => [order, ...current.filter((item) => item.id !== order.id)].slice(0, 25));
-      if (soundEnabledRef.current) chime();
-      if (pathnameRef.current !== "/admin/orders") {
-        setToast(order);
-        window.setTimeout(() => setToast((current) => current?.id === order.id ? null : current), 6500);
-      }
+      if (soundEnabledRef.current && document.visibilityState === "visible" && document.hasFocus()) chime();
+      // Keep the same toast on every admin route, including the Orders page.
+      // The route-specific list is useful, but should not replace the global alert.
+      setToast(order);
+      window.setTimeout(() => setToast((current) => current?.id === order.id ? null : current), 6500);
       window.dispatchEvent(new CustomEvent("inforyse:new-orders", { detail: [order] }));
     };
     const loadSnapshot = async (emitResync = false) => {
@@ -188,10 +196,11 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
           knownServiceRequestIds.clear();
           keep.forEach((id) => knownServiceRequestIds.add(id));
         }
-        if (newlyFoundRequest) {
+        if (newlyFoundRequest && !announcedServiceRequestIds.has(newlyFoundRequest.id)) {
+          announcedServiceRequestIds.add(newlyFoundRequest.id);
           setServiceToast(newlyFoundRequest);
           window.setTimeout(() => setServiceToast((current) => current?.id === newlyFoundRequest.id ? null : current), 8000);
-          if (soundEnabledRef.current) chime();
+          if (soundEnabledRef.current && document.visibilityState === "visible" && document.hasFocus()) chime();
         }
         snapshotInitialized = true;
         setServiceRequests(activeRequests);
@@ -230,28 +239,44 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
       if (useRedisWebSocket && !redisFallback) redisRetryAttempt = 0;
       if (reconnected && document.visibilityState === "visible") void loadSnapshot(true);
     };
-    const onRestaurantEvent = (event: any) => {
+    const onRestaurantEvent = (event: any, relayToOtherTabs = true) => {
+      if (!event || typeof event.type !== "string") return;
+      const data = event.data ?? {};
+      const request = data.request;
+      const order = data.order ?? data;
+      const identity = request?.id ?? order?.id ?? data.orderId ?? data.billId ?? data.id;
+      const state = request?.status ?? data.deliveryStatus ?? data.paymentStatus ?? data.status ?? "";
+      const fingerprint = event.type === "resync" ? "" : `${event.type}:${identity ?? ""}:${state}`;
+      if (fingerprint) {
+        const previousAt = processedEventAt.get(fingerprint);
+        if (previousAt && Date.now() - previousAt < 15_000) return;
+        processedEventAt.set(fingerprint, Date.now());
+        if (processedEventAt.size > 300) {
+          const cutoff = Date.now() - 60_000;
+          for (const [key, timestamp] of processedEventAt) if (timestamp < cutoff) processedEventAt.delete(key);
+        }
+      }
+      if (relayToOtherTabs) crossTab?.postMessage({ tabId, event });
       window.dispatchEvent(new CustomEvent("inforyse:restaurant-event", { detail: event }));
       if (event.type === "service_request_created" || event.type === "service_request_updated") {
-        const request = event.data?.request as ServiceRequest | undefined;
-        if (!request?.id) return;
-        knownServiceRequestIds.add(request.id);
+        const serviceRequest = request as ServiceRequest | undefined;
+        if (!serviceRequest?.id) return;
+        knownServiceRequestIds.add(serviceRequest.id);
         setServiceRequests((current) => {
-          const remaining = current.filter((item) => item.id !== request.id);
-          return request.status === "PENDING" || request.status === "IN_PROGRESS"
-            ? [request, ...remaining].slice(0, 50)
+          const remaining = current.filter((item) => item.id !== serviceRequest.id);
+          return serviceRequest.status === "PENDING" || serviceRequest.status === "IN_PROGRESS"
+            ? [serviceRequest, ...remaining].slice(0, 50)
             : remaining;
         });
-        if (event.type === "service_request_created") {
-          setServiceToast(request);
-          window.setTimeout(() => setServiceToast((current) => current?.id === request.id ? null : current), 8000);
-          if (soundEnabledRef.current) chime();
+        if (event.type === "service_request_created" && !announcedServiceRequestIds.has(serviceRequest.id)) {
+          announcedServiceRequestIds.add(serviceRequest.id);
+          setServiceToast(serviceRequest);
+          window.setTimeout(() => setServiceToast((current) => current?.id === serviceRequest.id ? null : current), 8000);
+          if (soundEnabledRef.current && document.visibilityState === "visible" && document.hasFocus()) chime();
         }
         return;
       }
       if (event.type !== "order_created") return;
-      const data = event.data ?? {};
-      const order = data.order ?? data;
       const orderNumber = order.orderNumber ?? data.orderNumber;
       remember({
         id: order.id ?? data.orderId ?? `${event.restaurantId}-${orderNumber}`,
@@ -262,6 +287,9 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
         orderType: order.orderType ?? data.orderType ?? null,
         table: order.table ?? (data.tableLabel ? { label: data.tableLabel } : null),
       });
+    };
+    if (crossTab) crossTab.onmessage = (message) => {
+      if (message.data?.tabId !== tabId) onRestaurantEvent(message.data?.event, false);
     };
     const scheduleReconnect = () => {
       needsResync = true;
@@ -428,6 +456,8 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
       if (snapshotFallbackTimer !== null) window.clearInterval(snapshotFallbackTimer);
       if (changeCheckTimer !== null) window.clearInterval(changeCheckTimer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("storage", syncSoundSetting);
+      crossTab?.close();
       if (audio.current) void audio.current.close();
     };
   }, [chime, realtimeTransport, router]);

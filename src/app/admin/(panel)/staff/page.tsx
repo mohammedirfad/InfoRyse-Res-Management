@@ -23,10 +23,10 @@ export default function StaffPage() {
     email: "",
     phone: "",
     role: "STAFF" as "OWNER" | "STAFF" | "KITCHEN",
-    password: "",
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
 
   async function load(bust = false) {
@@ -55,6 +55,7 @@ export default function StaffPage() {
     if (!form.name.trim() || !form.email.trim()) return;
     setSubmitting(true);
     setError(null);
+    setNotice(null);
 
     try {
       const res = await fetch("/api/admin/staff", {
@@ -65,7 +66,6 @@ export default function StaffPage() {
           email: form.email.trim().toLowerCase(),
           phone: form.phone.trim() || undefined,
           role: form.role,
-          password: form.password,
         }),
       });
 
@@ -75,7 +75,8 @@ export default function StaffPage() {
         return;
       }
 
-      setForm({ name: "", email: "", phone: "", role: "STAFF", password: "" });
+      setForm({ name: "", email: "", phone: "", role: "STAFF" });
+      setNotice(`Login details emailed to ${data.staff?.email ?? form.email.trim()}. They must change the temporary password at first sign-in.`);
       setShowForm(false);
       void load(true);
     } catch {
@@ -130,6 +131,8 @@ export default function StaffPage() {
         </div>
       </div>
 
+      {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{notice}</div>}
+
       {/* Add form */}
       {showForm && (
         <div className="card p-5 max-w-lg animate-slide-up border border-slate-200">
@@ -179,7 +182,7 @@ export default function StaffPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div>
               <div>
                 <label className="text-xs font-bold text-slate-700 mb-1 block">Role</label>
                 <select
@@ -192,17 +195,7 @@ export default function StaffPage() {
                   <option value="OWNER">Co-Owner / Manager</option>
                 </select>
               </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700 mb-1 block">Initial Password</label>
-                <input
-                  className="input font-mono"
-                  placeholder="Temporary password (12+ characters)"
-                  minLength={12}
-                  required
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                />
-              </div>
+              <p className="mt-2 text-xs text-slate-500">We’ll email a secure temporary password to the staff member. They must set a new password at first sign-in.</p>
             </div>
 
             <div className="flex gap-2 pt-2">

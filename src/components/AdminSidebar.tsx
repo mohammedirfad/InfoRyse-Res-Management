@@ -10,12 +10,13 @@ import {
 import LogoutButton from "./LogoutButton";
 import { invalidateCache } from "@/lib/cachedFetch";
 
+type BadgeKind = "orders" | "deliveries" | "bills";
 const NAV = [
   { href: "/admin/dashboard",  label: "Dashboard",          icon: LayoutDashboard },
-  { href: "/admin/orders",     label: "Orders",             icon: ShoppingBag,  badge: true },
-  { href: "/admin/deliveries", label: "Home Deliveries",    icon: Truck },
+  { href: "/admin/orders",     label: "Orders",             icon: ShoppingBag, badge: "orders" as BadgeKind },
+  { href: "/admin/deliveries", label: "Home Deliveries",    icon: Truck, badge: "deliveries" as BadgeKind },
   { href: "/admin/reservations", label: "Reservations", icon: CalendarDays },
-  { href: "/admin/bill",       label: "Table Bill",         icon: Receipt },
+  { href: "/admin/bill",       label: "Table Bill",         icon: Receipt, badge: "bills" as BadgeKind },
   { href: "/admin/payments",   label: "Payment History",    icon: History },
   { href: "/admin/menu",       label: "Menu Management",    icon: UtensilsCrossed },
   { href: "/admin/tables",     label: "Table Management",   icon: LayoutGrid },
@@ -39,6 +40,7 @@ export default function AdminSidebar({ restaurant, userRole = "OWNER" }: Props) 
   const router      = useRouter();
   const [open, setOpen] = useState(false);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
+  const [notificationCounts, setNotificationCounts] = useState({ newTableOrders: 0, awaitingDeliveries: 0, pendingBillRequests: 0 });
 
   // Close sidebar when route changes on mobile
   useEffect(() => { setOpen(false); setPendingHref(null); }, [pathname]);
@@ -47,6 +49,40 @@ export default function AdminSidebar({ restaurant, userRole = "OWNER" }: Props) 
     const timeout = window.setTimeout(() => setPendingHref(null), 15_000);
     return () => window.clearTimeout(timeout);
   }, [pendingHref]);
+
+  useEffect(() => {
+    let disposed = false;
+    let refreshTimer: number | null = null;
+    const refreshCounts = async () => {
+      if (disposed || document.visibilityState === "hidden") return;
+      try {
+        const response = await fetch("/api/admin/notification-summary", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+        if (!response.ok) return;
+        const counts = await response.json();
+        if (!disposed) setNotificationCounts({
+          newTableOrders: Number(counts.newTableOrders) || 0,
+          awaitingDeliveries: Number(counts.awaitingDeliveries) || 0,
+          pendingBillRequests: Number(counts.pendingBillRequests) || 0,
+        });
+      } catch { /* Keep the last known badges while the network reconnects. */ }
+    };
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => { refreshTimer = null; void refreshCounts(); }, 250);
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshCounts(); };
+    void refreshCounts();
+    const poll = window.setInterval(onVisible, 60_000);
+    window.addEventListener("inforyse:restaurant-event", scheduleRefresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      disposed = true;
+      window.clearInterval(poll);
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      window.removeEventListener("inforyse:restaurant-event", scheduleRefresh);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
 
   // Close on Escape key
   useEffect(() => {
@@ -116,9 +152,10 @@ export default function AdminSidebar({ restaurant, userRole = "OWNER" }: Props) 
 
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto p-3 space-y-0.5">
-        {visibleNav.map(({ href, label, icon: Icon }) => {
+        {visibleNav.map(({ href, label, icon: Icon, badge }) => {
           const active = pathname === href || (href !== "/admin/dashboard" && pathname.startsWith(href));
           const pending = pendingHref === href;
+          const badgeCount = badge === "orders" ? notificationCounts.newTableOrders : badge === "deliveries" ? notificationCounts.awaitingDeliveries : badge === "bills" ? notificationCounts.pendingBillRequests : 0;
           return (
             <Link
               key={href}
@@ -133,6 +170,7 @@ export default function AdminSidebar({ restaurant, userRole = "OWNER" }: Props) 
             >
               <Icon className={`h-4 w-4 flex-shrink-0 ${pending ? "animate-pulse" : ""}`} />
               <span className="truncate text-sm font-medium">{label}</span>
+              {badgeCount > 0 && <span aria-label={`${badgeCount} pending ${label.toLowerCase()}`} className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-white shadow-sm">{badgeCount > 99 ? "99+" : badgeCount}</span>}
             </Link>
           );
         })}

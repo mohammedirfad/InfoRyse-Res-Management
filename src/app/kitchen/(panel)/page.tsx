@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, BellOff, Check, ChefHat, Clock3, History, MapPin, Phone, RefreshCw, Search, Truck, Utensils, Wifi, WifiOff, X } from "lucide-react";
+import { Bell, BellOff, Check, ChefHat, Clock3, History, MapPin, Phone, Printer, RefreshCw, Search, Truck, Utensils, Wifi, WifiOff, X } from "lucide-react";
 import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
 
 type KitchenOrder = {
@@ -13,10 +13,9 @@ type KitchenOrder = {
   customerName: string | null;
   customerPhone: string | null;
   notes: string | null;
-  totalCents: number;
   createdAt: string;
   table: { label: string } | null;
-  items: { id: string; nameSnapshot: string; quantity: number; priceCentsSnapshot: number; cancelledQuantity: number }[];
+  items: { id: string; nameSnapshot: string; quantity: number; cancelledQuantity: number }[];
   claimedBy: { id: string; name: string; claimedAt: string | null } | null;
   history: { status: string; changedAt: string; changedBy: string }[];
 };
@@ -40,6 +39,19 @@ function elapsed(date: string) {
 const STALE_ORDER_MS = 2 * 60 * 60 * 1000;
 function isStaleOrder(order: KitchenOrder) {
   return Date.now() - new Date(order.createdAt).getTime() >= STALE_ORDER_MS;
+}
+
+function printKitchenTicket(order: KitchenOrder) {
+  const escape = (value: string) => value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] ?? character);
+  const service = order.orderType === "DINE_IN" ? `TABLE ${order.table?.label ?? "—"}` : order.orderType === "TAKEAWAY" ? "TAKEAWAY" : "HOME DELIVERY";
+  const items = order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => `<li><span class="qty">${item.quantity - item.cancelledQuantity}×</span><span>${escape(item.nameSnapshot)}</span></li>`).join("");
+  const printWindow = window.open("", "_blank", "width=420,height=700");
+  if (!printWindow) return;
+  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>KOT #${order.orderNumber}</title><style>
+    *{box-sizing:border-box}body{margin:0;background:#fff;color:#111;font:16px/1.4 Arial,Helvetica,sans-serif}.ticket{width:80mm;max-width:100%;margin:0 auto;padding:6mm}.brand{text-align:center;font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase}.title{text-align:center;font-size:24px;font-weight:900;letter-spacing:1px;margin:8px 0 2px}.subtitle{text-align:center;font-size:11px;color:#555}.rule{border:0;border-top:1px dashed #444;margin:12px 0}.order{display:flex;justify-content:space-between;align-items:center;gap:8px}.number{font-size:24px;font-weight:900}.service{margin:10px 0;padding:8px;border:2px solid #111;text-align:center;font-size:19px;font-weight:900}.meta{font-size:12px;line-height:1.6}.items{list-style:none;margin:0;padding:0}.items li{display:grid;grid-template-columns:48px 1fr;gap:4px;padding:9px 0;border-bottom:1px solid #ddd;font-size:19px;font-weight:700}.qty{font-size:21px;font-weight:900}.note{margin-top:12px;border:2px solid #111;padding:9px;font-size:14px}.note b{display:block;margin-bottom:3px;text-transform:uppercase}.footer{text-align:center;font-size:10px;color:#444;margin-top:14px}@media print{@page{size:80mm auto;margin:3mm}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}.ticket{width:100%;padding:2mm}}
+  </style></head><body><main class="ticket"><div class="brand">InfoRyse Kitchen</div><h1 class="title">KITCHEN ORDER TICKET</h1><p class="subtitle">Preparation copy · ${escape(order.status.replaceAll("_", " "))}</p><hr class="rule"><div class="order"><span class="number">#${order.orderNumber}</span><span class="meta">${new Date(order.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span></div><div class="service">${escape(service)}</div>${order.customerName || order.customerPhone ? `<p class="meta"><b>Guest:</b> ${escape(order.customerName || "Guest")}${order.customerPhone ? ` · ${escape(order.customerPhone)}` : ""}</p>` : ""}<hr class="rule"><ul class="items">${items}</ul>${order.notes ? `<div class="note"><b>Kitchen note</b>${escape(order.notes)}</div>` : ""}<p class="footer">Prepared for kitchen service · Keep this ticket with the order</p></main></body></html>`);
+  printWindow.document.close();
+  window.setTimeout(() => { printWindow.focus(); printWindow.print(); printWindow.close(); }, 250);
 }
 
 function playKitchenChime(context: AudioContext) {
@@ -229,7 +241,8 @@ export default function KitchenDisplayPage() {
   };
 
   const staleOrders = useMemo(() => orders.filter(isStaleOrder), [orders]);
-  const activeOrders = useMemo(() => orders.filter((order) => order.status !== "READY" && !isStaleOrder(order)), [orders]);
+  const newOrders = useMemo(() => orders.filter((order) => order.status === "NEW" && !isStaleOrder(order)), [orders]);
+  const preparingOrders = useMemo(() => orders.filter((order) => ["ACCEPTED", "PREPARING"].includes(order.status) && !isStaleOrder(order)), [orders]);
   const readyOrders = useMemo(() => orders.filter((order) => order.status === "READY" && !isStaleOrder(order)), [orders]);
 
   const updateStatus = async (order: KitchenOrder) => {
@@ -261,12 +274,12 @@ export default function KitchenDisplayPage() {
       <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:p-5">
         <div>
           {(order.customerName || order.customerPhone) && <p className="mb-2 text-sm font-semibold text-slate-700">{order.customerName || "Customer"}{order.customerPhone && <a className="ml-2 inline-flex items-center gap-1 text-emerald-800" href={`tel:${order.customerPhone}`}><Phone size={13} />{order.customerPhone}</a>}</p>}
-          <ul className="space-y-2">{order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => <li key={item.id} className="flex justify-between gap-3 text-sm"><span className="font-semibold text-slate-900">{item.quantity - item.cancelledQuantity} × {item.nameSnapshot}</span><span className="shrink-0 text-slate-500">₹{Math.round(item.priceCentsSnapshot / 100)}</span></li>)}</ul>
+          <ul className="space-y-2">{order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => <li key={item.id} className="flex gap-3 text-base"><span className="min-w-8 rounded-md bg-slate-900 px-1.5 py-0.5 text-center font-black text-white">{item.quantity - item.cancelledQuantity}×</span><span className="font-bold text-slate-900">{item.nameSnapshot}</span></li>)}</ul>
           {order.notes && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-950"><strong>Kitchen note:</strong> {order.notes}</p>}
           {order.claimedBy && <p className="mt-3 text-xs text-slate-500">Taken by <strong className="text-slate-700">{order.claimedBy.name}</strong>{order.claimedBy.claimedAt ? ` · ${new Date(order.claimedBy.claimedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</p>}
         </div>
         <div className="flex min-w-36 flex-col items-stretch justify-between gap-3 sm:items-end">
-          <p className="text-lg font-black text-slate-950">₹{(order.totalCents / 100).toFixed(2)}</p>
+          <button type="button" onClick={() => printKitchenTicket(order)} title="Print kitchen ticket" aria-label={`Print kitchen ticket for order ${order.orderNumber}`} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-700 transition hover:border-slate-400 hover:bg-slate-50"><Printer size={16} />Print KOT</button>
           {action && !archived && <button disabled={busy === order.id} onClick={() => void updateStatus(order)} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-950 px-4 py-3 text-sm font-black text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60">{busy === order.id ? <RefreshCw size={16} className="animate-spin" /> : <Check size={16} />}{action.label}</button>}
         </div>
       </div>
@@ -290,13 +303,14 @@ export default function KitchenDisplayPage() {
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
           <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"><button onClick={() => setShowHistory(false)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${!showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Active orders <span className="ml-1 text-xs">{orders.length}{!showHistory && hasMore ? "+" : ""}</span></button><button onClick={() => setShowHistory(true)} className={`min-h-10 rounded-lg px-3 text-sm font-bold transition ${showHistory ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Recent history <span className="ml-1 text-xs">{history.length}{showHistory && hasMore ? "+" : ""}</span></button></div>
-          {!showHistory && <div className="flex gap-2 text-xs font-bold"><span className="rounded-full bg-slate-100 px-3 py-2">In progress {activeOrders.length}</span><span className="rounded-full bg-emerald-100 px-3 py-2 text-emerald-900">Ready {readyOrders.length}</span><span className="self-center text-slate-500">{hasMore ? "Scroll for more" : "All loaded"}</span></div>}
+          {!showHistory && <div className="flex gap-2 text-xs font-bold"><span className="rounded-full bg-slate-100 px-3 py-2">New {newOrders.length}</span><span className="rounded-full bg-amber-100 px-3 py-2 text-amber-950">Preparing {preparingOrders.length}</span><span className="rounded-full bg-emerald-100 px-3 py-2 text-emerald-900">Ready {readyOrders.length}</span><span className="self-center text-slate-500">{hasMore ? "Scroll for more" : "All loaded"}</span></div>}
         </div>
       </div>
       {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{error}</div>}
-      {loading && !orders.length && !history.length ? <div className="grid min-h-64 place-items-center rounded-2xl border border-slate-200 bg-white text-sm font-semibold text-slate-500"><span className="flex items-center gap-2"><RefreshCw size={17} className="animate-spin" />Loading kitchen orders…</span></div> : showHistory ? <div className="grid gap-4 xl:grid-cols-2">{history.map((order) => renderCard(order, true))}{!history.length && <EmptyBoard text="No recent completed orders." />}</div> : <div className={`grid items-start gap-5 ${staleOrders.length ? "xl:grid-cols-3" : "xl:grid-cols-2"}`}>
-        <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">In progress</h2><span className="text-xs font-semibold text-slate-500">Accept → Preparing</span></div>{activeOrders.map((order) => renderCard(order))}{!activeOrders.length && <EmptyBoard text="No orders waiting in the kitchen." />}</section>
-        <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">Ready for pickup / service</h2><span className="text-xs font-semibold text-slate-500">Admin or dispatch team completes handoff</span></div>{readyOrders.map((order) => renderCard(order))}{!readyOrders.length && <EmptyBoard text="Ready orders will appear here." />}</section>
+      {loading && !orders.length && !history.length ? <div className="grid min-h-64 place-items-center rounded-2xl border border-slate-200 bg-white text-sm font-semibold text-slate-500"><span className="flex items-center gap-2"><RefreshCw size={17} className="animate-spin" />Loading kitchen orders…</span></div> : showHistory ? <div className="grid gap-4 xl:grid-cols-2">{history.map((order) => renderCard(order, true))}{!history.length && <EmptyBoard text="No recent completed orders." />}</div> : <div className={`grid items-start gap-5 ${staleOrders.length ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
+        <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">New tickets</h2><span className="text-xs font-semibold text-slate-500">Accept to start</span></div>{newOrders.map((order) => renderCard(order))}{!newOrders.length && <EmptyBoard text="No new tickets." />}</section>
+        <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">In preparation</h2><span className="text-xs font-semibold text-slate-500">Kitchen in progress</span></div>{preparingOrders.map((order) => renderCard(order))}{!preparingOrders.length && <EmptyBoard text="No orders in preparation." />}</section>
+        <section className="space-y-3"><div className="flex items-center justify-between px-1"><h2 className="text-base font-black">Ready for pickup / service</h2><span className="text-xs font-semibold text-slate-500">Handoff by service team</span></div>{readyOrders.map((order) => renderCard(order))}{!readyOrders.length && <EmptyBoard text="Ready orders will appear here." />}</section>
         {staleOrders.length > 0 && <section className="space-y-3"><div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"><div><h2 className="text-sm font-extrabold text-amber-950">Needs review</h2><p className="text-xs text-amber-900/80">Active over 2 hours</p></div><span className="rounded-full bg-amber-200 px-2.5 py-1 text-xs font-black text-amber-950">{staleOrders.length}</span></div>{staleOrders.map((order) => renderCard(order))}</section>}
       </div>}
       {hasMore && <div ref={scrollSentinelRef} className="flex min-h-14 items-center justify-center text-sm font-semibold text-slate-500">{loadingMore ? <span className="flex items-center gap-2"><RefreshCw size={16} className="animate-spin" />Loading 20 more orders…</span> : "Scroll to load more orders"}</div>}

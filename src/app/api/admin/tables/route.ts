@@ -35,20 +35,43 @@ export async function GET() {
     });
 
     const sessionIds = tables.flatMap((table) => table.sessions.map((session) => session.id));
-    const sessionTotals = sessionIds.length
-      ? await db.order.groupBy({
-          by: ["tableSessionId"],
-          where: { tableSessionId: { in: sessionIds }, status: { notIn: ["CANCELLED", "COMPLETED"] } },
-          _count: { _all: true },
-          _sum: { subtotalCents: true },
-        })
-      : [];
-    const totalsBySession = new Map(sessionTotals.map((entry) => [entry.tableSessionId, entry]));
+    const tableIds = tables.map((table) => table.id);
+    const [sessionStatusTotals, billRequestsByTable] = await Promise.all([
+      sessionIds.length
+        ? db.order.groupBy({
+            by: ["tableSessionId", "status"],
+            where: {
+              tableSessionId: { in: sessionIds },
+              status: { notIn: ["CANCELLED", "COMPLETED"] },
+              NOT: { idempotencyKey: { startsWith: "assist_" } },
+            },
+            _count: { _all: true },
+            _sum: { subtotalCents: true },
+          })
+        : Promise.resolve([]),
+      tableIds.length
+        ? db.serviceRequest.groupBy({
+            by: ["tableId"],
+            where: { restaurantId, tableId: { in: tableIds }, status: { in: ["PENDING", "IN_PROGRESS"] }, requests: { has: "pay_bill" } },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const totalsBySession = new Map<string, { activeOrderCount: number; newOrderCount: number; activeSubtotalCents: number }>();
+    for (const entry of sessionStatusTotals) {
+      if (!entry.tableSessionId) continue;
+      const totals = totalsBySession.get(entry.tableSessionId) ?? { activeOrderCount: 0, newOrderCount: 0, activeSubtotalCents: 0 };
+      totals.activeOrderCount += entry._count._all;
+      totals.activeSubtotalCents += entry._sum.subtotalCents ?? 0;
+      if (entry.status === "NEW") totals.newOrderCount += entry._count._all;
+      totalsBySession.set(entry.tableSessionId, totals);
+    }
+    const billRequestCounts = new Map(billRequestsByTable.map((entry) => [entry.tableId, entry._count._all]));
 
     const mapped = tables.map((t) => {
       const activeSession = t.sessions?.[0] || null;
       const totals = activeSession ? totalsBySession.get(activeSession.id) : null;
-      const activeOrderCount = totals?._count._all ?? 0;
+      const activeOrderCount = totals?.activeOrderCount ?? 0;
       const hasActiveOrders = activeOrderCount > 0;
       const reservation = t.reservations[0] ?? null;
       const reservationIsActive = Boolean(reservation && reservation.startsAt <= now && reservation.endsAt > now);
@@ -67,7 +90,9 @@ export async function GET() {
         restaurantPhone: t.restaurant.contactPhone,
         hasActiveSession: Boolean(activeSession),
         activeOrderCount,
-        activeSubtotalCents: totals?._sum.subtotalCents ?? 0,
+        newOrderCount: totals?.newOrderCount ?? 0,
+        pendingBillRequestCount: billRequestCounts.get(t.id) ?? 0,
+        activeSubtotalCents: totals?.activeSubtotalCents ?? 0,
       };
     });
 

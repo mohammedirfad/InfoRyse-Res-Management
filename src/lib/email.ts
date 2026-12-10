@@ -103,6 +103,25 @@ function escapeEmailHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] ?? character);
 }
 
+export function buildStaffTemporaryPasswordEmailHtml({
+  name, restaurantName, email, password, loginUrl,
+}: { name: string; restaurantName: string; email: string; password: string; loginUrl: string }) {
+  const safeName = escapeEmailHtml(name);
+  const safeRestaurant = escapeEmailHtml(restaurantName);
+  const safeEmail = escapeEmailHtml(email);
+  const safePassword = escapeEmailHtml(password);
+  const safeLoginUrl = escapeEmailHtml(loginUrl);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Your InfoRyse staff login</title></head>
+<body style="margin:0;padding:28px;background:#f3f6f4;font-family:Arial,sans-serif;color:#17231c"><main style="max-width:540px;margin:auto;background:#fff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden">
+<header style="padding:26px 30px;background:#102b20;color:#fff"><p style="margin:0;color:#f6d36f;font-size:11px;font-weight:bold;letter-spacing:2px;text-transform:uppercase">Staff account</p><h1 style="margin:9px 0 0;font-size:24px">Welcome to ${safeRestaurant}</h1></header>
+<section style="padding:28px 30px"><p>Hello ${safeName},</p><p>Your InfoRyse account is ready. Use these temporary credentials to sign in:</p>
+<p style="margin:20px 0 6px;color:#64748b;font-size:12px;font-weight:bold;text-transform:uppercase">Login email</p><p style="margin:0;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;font-family:monospace">${safeEmail}</p>
+<p style="margin:16px 0 6px;color:#64748b;font-size:12px;font-weight:bold;text-transform:uppercase">Temporary password</p><p style="margin:0;padding:14px;border:1px solid #f3dc8a;border-radius:10px;background:#fff9e6;color:#102b20;font-family:monospace;font-size:18px;font-weight:bold;letter-spacing:1px;word-break:break-all">${safePassword}</p>
+<p style="margin:20px 0;text-align:center"><a href="${safeLoginUrl}" style="display:inline-block;padding:13px 22px;border-radius:12px;background:#102b20;color:#fff;text-decoration:none;font-weight:bold">Sign in to InfoRyse</a></p>
+<div style="padding:14px;border-left:4px solid #d4a94c;background:#fffbeb;color:#713f12;font-size:13px;line-height:1.55"><strong>Required:</strong> This is a temporary password. You will be asked to choose a new password immediately after your first sign-in. Do not forward this email.</div></section>
+<footer style="padding:16px 30px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:11px;text-align:center">InfoRyse Restaurant Operations</footer></main></body></html>`;
+}
+
 export function buildAccountSetupOtpEmailHtml({
   code, restaurantName, ownerName, ownerEmail, loginUrl,
 }: { code: string; restaurantName: string; ownerName: string; ownerEmail: string; loginUrl: string }) {

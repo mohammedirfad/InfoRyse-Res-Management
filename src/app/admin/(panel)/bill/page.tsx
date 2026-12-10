@@ -6,6 +6,7 @@ import {
   CheckCircle,
   RefreshCw,
   Receipt,
+  BellRing,
   Users,
   Clock,
   Search,
@@ -70,6 +71,8 @@ type Table = {
   status: string;
   hasActiveSession?: boolean;
   activeOrderCount?: number;
+  newOrderCount?: number;
+  pendingBillRequestCount?: number;
   activeSubtotalCents?: number;
 };
 
@@ -289,6 +292,8 @@ export default function BillPage() {
       if (payload?.type === "service_request_created") {
         const request = payload.data?.request;
         if (!request?.requests?.includes("pay_bill")) return;
+        invalidateCache("admin:/api/admin/tables");
+        void fetchTablesAndRestaurant(false);
         setActiveTab("live");
         const openRequestedTable = () => {
           const requestedTable = tablesRef.current.find((item) => item.id === request.tableId);
@@ -299,6 +304,7 @@ export default function BillPage() {
         return;
       }
       if (payload?.type === "resync" || payload?.type === "bill_updated" || payload?.type === "order_updated") {
+        invalidateCache("admin:/api/admin/tables");
         void fetchTablesAndRestaurant(false);
         const selected = selectedTableRef.current;
         if (selected) void loadBill(selected, true);
@@ -308,6 +314,7 @@ export default function BillPage() {
       const order = data.order ?? data;
       const tableId = data.tableId ?? order.tableId ?? order.table?.id;
       if (!tableId) return;
+      invalidateCache("admin:/api/admin/tables");
       void fetchTablesAndRestaurant(false);
       const selected = selectedTableRef.current;
       if (selected && selected.id === tableId) void loadBill(selected, true);
@@ -807,6 +814,8 @@ export default function BillPage() {
                 displayedTables.map((t) => {
                   const isSelected = selectedTable?.id === t.id;
                   const hasOrders = (t.activeOrderCount ?? 0) > 0;
+                  const newOrderCount = t.newOrderCount ?? 0;
+                  const billRequestCount = t.pendingBillRequestCount ?? 0;
                   const isOccupied = t.status === "OCCUPIED" || hasOrders;
 
                   return (
@@ -834,7 +843,11 @@ export default function BillPage() {
                           {t.label}
                         </div>
                         <div className="truncate">
-                          <p className="text-xs font-bold truncate">Table {t.label}</p>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <p className="text-xs font-bold truncate">Table {t.label}</p>
+                            {billRequestCount > 0 && <span title={`${billRequestCount} bill request${billRequestCount === 1 ? "" : "s"}`} aria-label={`${billRequestCount} bill request${billRequestCount === 1 ? "" : "s"}`} className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white shadow-sm"><BellRing className="h-2.5 w-2.5" />{billRequestCount}</span>}
+                            {newOrderCount > 0 && <span title={`${newOrderCount} new order${newOrderCount === 1 ? "" : "s"}`} aria-label={`${newOrderCount} new order${newOrderCount === 1 ? "" : "s"}`} className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white shadow-sm"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />{newOrderCount}</span>}
+                          </div>
                           <p className={`text-[10px] truncate ${isSelected ? "text-white/60" : "text-gray-400"}`}>
                             {t.section ? `${t.section} · ` : ""}
                             {hasOrders ? (
