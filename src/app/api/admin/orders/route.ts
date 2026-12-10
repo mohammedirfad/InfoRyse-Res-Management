@@ -141,6 +141,7 @@ export async function GET(request: Request) {
       notes: true,
       createdAt: true,
       table: { select: { label: true } },
+      restaurant: { select: { name: true, location: true, contactPhone: true } },
       items: {
         select: {
           id: true,

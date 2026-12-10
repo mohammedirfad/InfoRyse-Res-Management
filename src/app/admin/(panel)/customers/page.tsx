@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { formatRupees, formatDate, formatTime } from "@/lib/utils";
 import { cachedJson, peekCache } from "@/lib/cachedFetch";
+import { installAdaptivePrintStyles } from "@/lib/adaptivePrint";
 
 type Customer = {
   id: string;
@@ -180,6 +181,7 @@ export default function CustomersPage() {
         </tbody>
       </table>
       </body></html>`);
+    installAdaptivePrintStyles(win.document);
     win.document.close();
     setTimeout(() => { win.print(); win.close(); }, 400);
   }

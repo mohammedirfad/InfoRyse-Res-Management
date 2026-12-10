@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, BellOff, Check, ChefHat, Clock3, History, MapPin, Phone, Printer, RefreshCw, Search, Truck, Utensils, Wifi, WifiOff, X } from "lucide-react";
 import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
+import { printKotTicket } from "@/lib/kotPrint";
 
 type KitchenOrder = {
   id: string;
@@ -15,12 +16,13 @@ type KitchenOrder = {
   notes: string | null;
   createdAt: string;
   table: { label: string } | null;
-  items: { id: string; nameSnapshot: string; quantity: number; cancelledQuantity: number }[];
+  items: { id: string; nameSnapshot: string; quantity: number; priceCentsSnapshot: number; cancelledQuantity: number }[];
   claimedBy: { id: string; name: string; claimedAt: string | null } | null;
   history: { status: string; changedAt: string; changedBy: string }[];
 };
 
 type OrderKind = "ALL" | "DINE_IN" | "TAKEAWAY" | "DELIVERY";
+type KitchenRestaurant = { name: string; location: string | null; contactPhone: string | null };
 const kindLabels: Record<OrderKind, string> = { ALL: "All orders", DINE_IN: "Dine in", TAKEAWAY: "Takeaway", DELIVERY: "Home delivery" };
 const nextStep: Record<string, { status: "ACCEPTED" | "PREPARING" | "READY"; label: string }> = {
   NEW: { status: "ACCEPTED", label: "Accept order" },
@@ -39,19 +41,6 @@ function elapsed(date: string) {
 const STALE_ORDER_MS = 2 * 60 * 60 * 1000;
 function isStaleOrder(order: KitchenOrder) {
   return Date.now() - new Date(order.createdAt).getTime() >= STALE_ORDER_MS;
-}
-
-function printKitchenTicket(order: KitchenOrder) {
-  const escape = (value: string) => value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] ?? character);
-  const service = order.orderType === "DINE_IN" ? `TABLE ${order.table?.label ?? "—"}` : order.orderType === "TAKEAWAY" ? "TAKEAWAY" : "HOME DELIVERY";
-  const items = order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => `<li><span class="qty">${item.quantity - item.cancelledQuantity}×</span><span>${escape(item.nameSnapshot)}</span></li>`).join("");
-  const printWindow = window.open("", "_blank", "width=420,height=700");
-  if (!printWindow) return;
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>KOT #${order.orderNumber}</title><style>
-    *{box-sizing:border-box}body{margin:0;background:#fff;color:#111;font:16px/1.4 Arial,Helvetica,sans-serif}.ticket{width:80mm;max-width:100%;margin:0 auto;padding:6mm}.brand{text-align:center;font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase}.title{text-align:center;font-size:24px;font-weight:900;letter-spacing:1px;margin:8px 0 2px}.subtitle{text-align:center;font-size:11px;color:#555}.rule{border:0;border-top:1px dashed #444;margin:12px 0}.order{display:flex;justify-content:space-between;align-items:center;gap:8px}.number{font-size:24px;font-weight:900}.service{margin:10px 0;padding:8px;border:2px solid #111;text-align:center;font-size:19px;font-weight:900}.meta{font-size:12px;line-height:1.6}.items{list-style:none;margin:0;padding:0}.items li{display:grid;grid-template-columns:48px 1fr;gap:4px;padding:9px 0;border-bottom:1px solid #ddd;font-size:19px;font-weight:700}.qty{font-size:21px;font-weight:900}.note{margin-top:12px;border:2px solid #111;padding:9px;font-size:14px}.note b{display:block;margin-bottom:3px;text-transform:uppercase}.footer{text-align:center;font-size:10px;color:#444;margin-top:14px}@media print{@page{size:80mm auto;margin:3mm}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}.ticket{width:100%;padding:2mm}}
-  </style></head><body><main class="ticket"><div class="brand">InfoRyse Kitchen</div><h1 class="title">KITCHEN ORDER TICKET</h1><p class="subtitle">Preparation copy · ${escape(order.status.replaceAll("_", " "))}</p><hr class="rule"><div class="order"><span class="number">#${order.orderNumber}</span><span class="meta">${new Date(order.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span></div><div class="service">${escape(service)}</div>${order.customerName || order.customerPhone ? `<p class="meta"><b>Guest:</b> ${escape(order.customerName || "Guest")}${order.customerPhone ? ` · ${escape(order.customerPhone)}` : ""}</p>` : ""}<hr class="rule"><ul class="items">${items}</ul>${order.notes ? `<div class="note"><b>Kitchen note</b>${escape(order.notes)}</div>` : ""}<p class="footer">Prepared for kitchen service · Keep this ticket with the order</p></main></body></html>`);
-  printWindow.document.close();
-  window.setTimeout(() => { printWindow.focus(); printWindow.print(); printWindow.close(); }, 250);
 }
 
 function playKitchenChime(context: AudioContext) {
@@ -74,6 +63,7 @@ function playKitchenChime(context: AudioContext) {
 
 export default function KitchenDisplayPage() {
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
+  const [restaurant, setRestaurant] = useState<KitchenRestaurant | null>(null);
   const [history, setHistory] = useState<KitchenOrder[]>([]);
   const [kind, setKind] = useState<OrderKind>("ALL");
   const [search, setSearch] = useState("");
@@ -136,6 +126,7 @@ export default function KitchenDisplayPage() {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not load kitchen orders.");
       if (sequence !== loadSequence.current) return;
+      if (body.restaurant?.name) setRestaurant(body.restaurant as KitchenRestaurant);
       const incoming = (body.orders ?? []) as KitchenOrder[];
       setHasMore(Boolean(body.hasMore));
       if (append || !quiet || ordersRef.current.length <= 20) setNextCursor(body.nextCursor ?? null);
@@ -279,7 +270,7 @@ export default function KitchenDisplayPage() {
           {order.claimedBy && <p className="mt-3 text-xs text-slate-500">Taken by <strong className="text-slate-700">{order.claimedBy.name}</strong>{order.claimedBy.claimedAt ? ` · ${new Date(order.claimedBy.claimedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</p>}
         </div>
         <div className="flex min-w-36 flex-col items-stretch justify-between gap-3 sm:items-end">
-          <button type="button" onClick={() => printKitchenTicket(order)} title="Print kitchen ticket" aria-label={`Print kitchen ticket for order ${order.orderNumber}`} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-700 transition hover:border-slate-400 hover:bg-slate-50"><Printer size={16} />Print KOT</button>
+          <button type="button" onClick={() => printKotTicket({ restaurantName: restaurant?.name ?? "Restaurant", orderNumber: order.orderNumber, createdAt: order.createdAt, customerName: order.customerName, customerPhone: order.customerPhone, tableLabel: order.table?.label, serviceType: order.orderType, notes: order.notes, items: order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => ({ name: item.nameSnapshot, quantity: item.quantity - item.cancelledQuantity })) })} title="Print kitchen ticket" aria-label={`Print kitchen ticket for order ${order.orderNumber}`} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-700 transition hover:border-slate-400 hover:bg-slate-50"><Printer size={16} />Print KOT</button>
           {action && !archived && <button disabled={busy === order.id} onClick={() => void updateStatus(order)} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-950 px-4 py-3 text-sm font-black text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60">{busy === order.id ? <RefreshCw size={16} className="animate-spin" /> : <Check size={16} />}{action.label}</button>}
         </div>
       </div>

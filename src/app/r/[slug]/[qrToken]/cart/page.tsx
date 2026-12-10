@@ -28,6 +28,7 @@ import {
   type BillStage,
 } from "@/lib/guestBill";
 import { capitalizeInitials } from "@/lib/nameFormat";
+import { installAdaptivePrintStyles } from "@/lib/adaptivePrint";
 import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
 
 interface TableSessionData {
@@ -89,6 +90,7 @@ function downloadBill(bill: NonNullable<TableSessionData["bill"]>) {
     <tr><td colspan="3">Subtotal</td><td>${money(bill.subtotalCents)}</td></tr>${bill.discountCents > 0 ? `<tr class="discount"><td colspan="3">${esc(bill.discountName || "Discount")} (${bill.discountPercent}%)</td><td>−${money(bill.discountCents)}</td></tr>` : ""}
     ${(bill.taxBreakdown?.length ? bill.taxBreakdown : [{ name: bill.taxName, percent: bill.taxPercent, amountCents: bill.taxCents }]).filter(line => line.amountCents > 0).map(line => `<tr><td colspan="3">${esc(line.name)} (${line.percent}%)</td><td>${money(line.amountCents)}</td></tr>`).join("")}${bill.packingCents ? `<tr><td colspan="3">Packing / service</td><td>${money(bill.packingCents)}</td></tr>` : ""}<tr class="total"><td colspan="3">Grand total</td><td>${money(bill.totalCents)}</td></tr></tfoot></table><div class="foot">Thank you for dining with ${esc(bill.restaurant.name)}.</div>
     <script>window.onload=()=>window.print()</script></body></html>`);
+  installAdaptivePrintStyles(win.document);
   win.document.close();
 }
 

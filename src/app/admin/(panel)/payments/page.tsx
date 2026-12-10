@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { formatRupees, formatTime, formatDate } from "@/lib/utils";
 import { cachedJson, invalidateCache, peekCache } from "@/lib/cachedFetch";
+import { installAdaptivePrintStyles } from "@/lib/adaptivePrint";
 
 type StoredBill = {
   id: string;
@@ -166,6 +167,7 @@ export default function PaymentsPage() {
       <div class="t"><span>FINAL TOTAL:</span><span>₹${(b.totalCents / 100).toFixed(0)}</span></div>
       <div class="f"><div class="d"></div><p>Thank you for dining with us!</p><p style="margin-top:4px">Powered by InfoRyse</p></div>
       </body></html>`);
+    installAdaptivePrintStyles(win.document);
     win.document.close();
     setTimeout(() => {
       win.print();

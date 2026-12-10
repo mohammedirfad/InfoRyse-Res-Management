@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Let the browser's selected printer and paper size control all native page prints. */
+@page { size: auto; margin: 4mm; }
+@media print {
+  html, body { width: auto !important; min-width: 0 !important; max-width: none !important; }
+  img, svg, table { max-width: 100% !important; }
+  table { break-inside: auto; }
+  tr, img { break-inside: avoid; }
+}
+
 :root {
   color-scheme: light;
 }

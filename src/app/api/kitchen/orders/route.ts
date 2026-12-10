@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
-    const { restaurantId } = await requireKitchenUser();
+    const { restaurantId, restaurant } = await requireKitchenUser();
     const params = new URL(request.url).searchParams;
     const history = params.get("view") === "history";
     const type = params.get("type") ?? "ALL";
@@ -70,7 +70,7 @@ export async function GET(request: Request) {
           id: true, orderNumber: true, orderType: true, status: true, deliveryStatus: true,
           customerName: true, customerPhone: true, notes: true, createdAt: true,
           table: { select: { label: true } },
-          items: { select: { id: true, nameSnapshot: true, quantity: true, cancelledQuantity: true } },
+          items: { select: { id: true, nameSnapshot: true, quantity: true, priceCentsSnapshot: true, cancelledQuantity: true } },
           kitchenClaimedAt: true,
           kitchenClaimedBy: { select: { id: true, name: true } },
           statusHistory: { orderBy: { createdAt: "desc" }, take: 6, select: { status: true, changedBy: true, createdAt: true } },
@@ -94,7 +94,13 @@ export async function GET(request: Request) {
     const nextCursor = hasMore && lastOrder
       ? Buffer.from(JSON.stringify({ id: lastOrder.id, createdAt: lastOrder.createdAt.toISOString() })).toString("base64url")
       : null;
-    return Response.json({ orders: result, pageSize, hasMore, nextCursor }, { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json({
+      orders: result,
+      pageSize,
+      hasMore,
+      nextCursor,
+      restaurant: { name: restaurant.name, location: restaurant.location, contactPhone: restaurant.contactPhone },
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return tenantErrorResponse(error);
   }

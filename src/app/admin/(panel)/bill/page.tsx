@@ -27,6 +27,7 @@ import { formatRupees, formatTime, formatDate } from "@/lib/utils";
 import { cachedJson, invalidateCache } from "@/lib/cachedFetch";
 import QRCode from "qrcode";
 import { capitalizeInitials } from "@/lib/nameFormat";
+import { installAdaptivePrintStyles } from "@/lib/adaptivePrint";
 
 type AggregatedItem = { name: string; unitPrice: number; quantity: number; subtotal: number };
 type TaxLine = { name: string; percent: number; amountCents: number };
@@ -565,6 +566,7 @@ export default function BillPage() {
       <div class="t"><span>FINAL TOTAL:</span><span>₹${(total/100).toFixed(0)}</span></div>
       <div class="f"><div class="d"></div>${billQr ? `<img class="qr" src="${billQr}" alt="Digital bill QR"/><p>Scan to open and save your digital bill</p>` : ""}<p style="margin-top:4px">Thank you for dining with us!</p><p style="margin-top:4px">Powered by InfoRyse</p></div>
       </body></html>`);
+    installAdaptivePrintStyles(win.document);
     win.document.close();
     setTimeout(() => { win.print(); win.close(); }, 400);
   }
@@ -616,6 +618,7 @@ export default function BillPage() {
       <div class="t"><span>FINAL TOTAL:</span><span>₹${(b.totalCents/100).toFixed(0)}</span></div>
       <div class="f"><div class="d"></div><p>Thank you for dining with us!</p><p style="margin-top:4px">Powered by InfoRyse</p></div>
       </body></html>`);
+    installAdaptivePrintStyles(win.document);
     win.document.close();
     setTimeout(() => { win.print(); win.close(); }, 400);
   }

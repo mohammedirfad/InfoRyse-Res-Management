@@ -13,6 +13,7 @@ import { saveAdminRouteData } from "@/lib/adminPrefetch";
 import OrderMenuPicker from "@/components/OrderMenuPicker";
 import { AdminOrderCard, AdminOrderTableRow, type OrderRowData } from "@/components/AdminOrderRow";
 import OrderArrivalToast from "@/components/OrderArrivalToast";
+import { printKotTicket } from "@/lib/kotPrint";
 
 type OrderItem = { id: string; menuItemId: string | null; nameSnapshot: string; priceCentsSnapshot: number; quantity: number; servedQuantity: number; cancelledQuantity: number };
 type MenuCategory = { id: string; name: string };
@@ -31,6 +32,7 @@ type Order = {
   orderType: string | null;
   paymentMethod: string | null;
   createdAt: string;
+  restaurant?: { name: string; location: string | null; contactPhone: string | null };
 };
 
 const TABS = ["All", "New", "Preparing", "Ready", "Completed", "Cancelled"] as const;
@@ -489,41 +491,21 @@ export default function OrdersPage() {
   }
 
   const printBill = useCallback((order: Order) => {
-    const escapeHtml = (value: string) => value.replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]!);
-    const sub = order.items.reduce((s, i) => s + i.priceCentsSnapshot * i.quantity, 0);
-    const win = window.open("", "_blank", "width=380,height=600");
-    if (!win) return;
-    win.document.write(`<!DOCTYPE html><html><head><title>KOT #${order.orderNumber}</title>
-      <style>
-        *{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:'Courier New',monospace;font-size:12px;padding:16px;max-width:320px;margin:0 auto}
-        h1{font-size:18px;text-align:center;font-weight:bold;margin-bottom:2px}
-        .center{text-align:center}
-        .divider{border-top:1px dashed #000;margin:8px 0}
-        .row{display:flex;justify-content:space-between;margin:4px 0}
-        .total-row{display:flex;justify-content:space-between;font-size:14px;font-weight:bold;border-top:2px solid #000;padding-top:6px;margin-top:6px}
-        .footer{text-align:center;margin-top:14px;font-size:10px}
-      </style></head><body>
-      <h1>KITCHEN ORDER TICKET</h1>
-      <p class="center" style="font-size:11px;color:#333">Live Table Service</p>
-      <div class="divider"></div>
-      <div class="row"><span><b>ORDER #${order.orderNumber}</b></span><span>${new Date(order.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span></div>
-      <div class="row"><span>Table Location</span><span><b>${order.table ? `TABLE ${order.table.label}` : "TAKEAWAY"}</b></span></div>
-      ${order.customerName ? `<div class="row"><span>Guest</span><span>${order.customerName}</span></div>` : ""}
-      <div class="divider"></div>
-      ${order.items.map((i) => `<div class="row"><span><b>${i.quantity}x</b> ${i.nameSnapshot}</span><span>₹${((i.priceCentsSnapshot * i.quantity) / 100).toFixed(0)}</span></div>`).join("")}
-      <div class="divider"></div>
-      <div class="total-row"><span>TOTAL AMOUNT</span><span>₹${(sub / 100).toFixed(0)}</span></div>
-      ${order.notes ? `<div style="margin-top:8px;padding:6px;border:1px solid #000"><b>Note:</b> ${order.notes}</div>` : ""}
-      <div class="footer"><div class="divider"></div><p>InfoRyse Kitchen Display System</p></div>
-      </body></html>`);
-    win.document.close();
-    setTimeout(() => {
-      win.print();
-      win.close();
-    }, 350);
+    printKotTicket({
+      restaurantName: order.restaurant?.name ?? "Restaurant",
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      tableLabel: order.table?.label,
+      serviceType: order.orderType === "DINE_IN" ? "DINE_IN" : "TAKEAWAY",
+      notes: order.notes,
+      items: order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => ({
+        name: item.nameSnapshot,
+        quantity: item.quantity - item.cancelledQuantity,
+      })),
+    });
   }, []);
-
   const handlePrintOrder = useCallback((order: OrderRowData) => printBill(order as Order), [printBill]);
   const handleUpdateOrderStatus = useCallback((order: OrderRowData, nextStatus: string) => updateStatus(order as Order, nextStatus), [updateStatus]);
 

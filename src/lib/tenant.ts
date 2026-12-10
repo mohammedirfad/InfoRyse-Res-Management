@@ -69,10 +69,15 @@ export async function requireKitchenUser() {
   }
   const user = await db.user.findFirst({
     where: { id: session.userId, role: "KITCHEN", restaurantId: session.restaurantId },
-    select: { id: true, restaurant: { select: { isActive: true } } },
+    select: { id: true, restaurant: { select: { isActive: true, name: true, location: true, contactPhone: true } } },
   });
   if (!user || !user.restaurant?.isActive) throw new ForbiddenError("Kitchen account is inactive");
-  return { userId: user.id, role: "KITCHEN" as const, restaurantId: session.restaurantId };
+  return {
+    userId: user.id,
+    role: "KITCHEN" as const,
+    restaurantId: session.restaurantId,
+    restaurant: user.restaurant,
+  };
 }
 
 /** For /super/* routes only. */
