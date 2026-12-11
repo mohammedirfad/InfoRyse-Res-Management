@@ -12,6 +12,81 @@ type KotPrintInput = {
   items: { name: string; quantity: number }[];
 };
 
+type VeerPrinterSetup = {
+  selectedAddress: string | null;
+  selectedName: string | null;
+  transport: "CLASSIC" | "BLE" | null;
+  paperWidthDots: 384 | 576;
+  devices: { name: string; address: string; type: "CLASSIC" | "BLE" | "DUAL" }[];
+};
+
+type VeerPrinterBridge = {
+  postMessage(message: string): void;
+  addEventListener(type: "message", listener: (event: MessageEvent<string>) => void): void;
+  removeEventListener(type: "message", listener: (event: MessageEvent<string>) => void): void;
+};
+
+declare global {
+  interface Window {
+    veerPrinter?: VeerPrinterBridge;
+  }
+}
+
+let nativeRequestSequence = 0;
+const pendingNativeRequests = new Map<string, number>();
+
+function hasVeerPrinterBridge() {
+  return typeof window !== "undefined" && typeof window.veerPrinter?.postMessage === "function";
+}
+
+function requestVeerPrinter<T>(method: string, payload: Record<string, unknown> = {}): Promise<T> {
+  const bridge = window.veerPrinter;
+  if (!bridge) return Promise.reject(new Error("Veer printer is available only in the Inforyse Android app."));
+
+  const id = `web-${Date.now()}-${++nativeRequestSequence}`;
+  return new Promise<T>((resolve, reject) => {
+    const listener = (event: MessageEvent<string>) => {
+      let response: { id?: string; ok?: boolean; result?: T; error?: string };
+      try { response = JSON.parse(String(event.data)); } catch { return; }
+      if (response.id !== id) return;
+      bridge.removeEventListener("message", listener);
+      const timer = pendingNativeRequests.get(id);
+      if (timer) window.clearTimeout(timer);
+      pendingNativeRequests.delete(id);
+      if (response.ok) resolve(response.result as T);
+      else reject(new Error(response.error || "The Veer printer request failed."));
+    };
+
+    const timer = window.setTimeout(() => {
+      bridge.removeEventListener("message", listener);
+      pendingNativeRequests.delete(id);
+      reject(new Error("The printer did not respond. Check its Bluetooth connection and try again."));
+    }, method === "printKot" ? 45_000 : 15_000);
+    pendingNativeRequests.set(id, timer);
+    bridge.addEventListener("message", listener);
+    try {
+      bridge.postMessage(JSON.stringify({ id, method, ...payload }));
+    } catch (error) {
+      bridge.removeEventListener("message", listener);
+      window.clearTimeout(timer);
+      pendingNativeRequests.delete(id);
+      reject(error instanceof Error ? error : new Error("Could not reach the Veer printer bridge."));
+    }
+  });
+}
+
+export async function getVeerPrinterSetup() {
+  return requestVeerPrinter<VeerPrinterSetup>("getSetup");
+}
+
+export async function selectVeerPrinter(input: {
+  address: string;
+  transport: "CLASSIC" | "BLE";
+  paperWidthDots: 384 | 576;
+}) {
+  return requestVeerPrinter<{ selectedName: string }>("selectPrinter", input);
+}
+
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -30,9 +105,36 @@ function kotReference(restaurantName: string, orderNumber: number) {
   return `${initials}-K-F${String(orderNumber).padStart(6, "0")}`;
 }
 
-export function printKotTicket(input: KotPrintInput) {
+export async function printKotTicket(input: KotPrintInput) {
+  if (hasVeerPrinterBridge()) {
+    try {
+      const result = await requestVeerPrinter<{ printed: boolean }>("printKot", {
+        ticket: {
+          restaurantName: input.restaurantName || "Restaurant",
+          reference: kotReference(input.restaurantName || "Restaurant", input.orderNumber),
+          orderNumber: input.orderNumber,
+          createdAt: new Date(input.createdAt).toISOString(),
+          customerName: input.customerName || "Guest",
+          customerPhone: input.customerPhone || "",
+          serviceLabel: input.serviceType === "DINE_IN"
+            ? `Table ${input.tableLabel || "-"}`
+            : input.serviceType === "TAKEAWAY" ? "Takeaway" : "Home delivery",
+          notes: input.notes || "",
+          items: input.items.filter((item) => item.quantity > 0),
+        },
+      });
+      if (!result.printed) throw new Error("The printer did not confirm the ticket.");
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not print the KOT.");
+    }
+    return;
+  }
+
   const printWindow = window.open("", "_blank", "width=420,height=700");
-  if (!printWindow) return;
+  if (!printWindow) {
+    window.alert("Allow pop-ups for this site to print the KOT.");
+    return;
+  }
 
   const restaurantName = escapeHtml(input.restaurantName || "Restaurant");
   const reference = kotReference(input.restaurantName || "Restaurant", input.orderNumber);

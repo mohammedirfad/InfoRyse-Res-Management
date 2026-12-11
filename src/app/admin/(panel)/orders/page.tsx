@@ -13,6 +13,7 @@ import { saveAdminRouteData } from "@/lib/adminPrefetch";
 import OrderMenuPicker from "@/components/OrderMenuPicker";
 import { AdminOrderCard, AdminOrderTableRow, type OrderRowData } from "@/components/AdminOrderRow";
 import OrderArrivalToast from "@/components/OrderArrivalToast";
+import VeerPrinterSetupButton from "@/components/VeerPrinterSetupButton";
 import { printKotTicket } from "@/lib/kotPrint";
 
 type OrderItem = { id: string; menuItemId: string | null; nameSnapshot: string; priceCentsSnapshot: number; quantity: number; servedQuantity: number; cancelledQuantity: number };
@@ -498,7 +499,7 @@ export default function OrdersPage() {
       customerName: order.customerName,
       customerPhone: order.customerPhone,
       tableLabel: order.table?.label,
-      serviceType: order.orderType === "DINE_IN" ? "DINE_IN" : "TAKEAWAY",
+      serviceType: order.orderType === "DINE_IN" ? "DINE_IN" : order.orderType === "DELIVERY" ? "DELIVERY" : "TAKEAWAY",
       notes: order.notes,
       items: order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => ({
         name: item.nameSnapshot,
@@ -598,6 +599,7 @@ export default function OrdersPage() {
             </div>
 
             <div className="flex items-center gap-2">
+              <VeerPrinterSetupButton />
               {/* View Switcher */}
               <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 border border-slate-200">
                 <button
