@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { Save, Bell, Shield, Trash2, AlertTriangle, Key, Percent, Plus, X } from "lucide-react";
-import { cachedJson, invalidateCache, peekCache } from "@/lib/cachedFetch";
+import { cachedJson, invalidateCache } from "@/lib/cachedFetch";
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <button onClick={() => onChange(!checked)}
+    <button type="button" aria-pressed={checked} onClick={() => onChange(!checked)}
       className={`relative h-6 w-10 rounded-full transition-colors flex-shrink-0 ${checked ? "bg-[#132A1E]" : "bg-gray-200"}`}>
       <div className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${checked ? "left-[18px]" : "left-0.5"}`} />
     </button>
@@ -47,6 +47,9 @@ function MenuQrSettings() {
 export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
+  const [passwordSaving, setPasswordSaving] = useState(false);
   const [tab, setTab] = useState("general");
 
   // Restaurant settings (from API)
@@ -57,13 +60,9 @@ export default function SettingsPage() {
   const [additionalTaxes, setAdditionalTaxes] = useState<Array<{ name: string; percent: number }>>([]);
   const [upiPaymentId, setUpiPaymentId] = useState("");
 
-  const [sessionTimeout, setSessionTimeout] = useState("30");
-  const [passwordExpiry, setPasswordExpiry] = useState("90");
+  const [sessionTimeout, setSessionTimeout] = useState("720");
   const [notifs, setNotifs] = useState({
     newOrder: true, lowStock: false, customerReview: true, dailySales: false,
-  });
-  const [security, setSecurity] = useState({
-    twoFactor: false, loginAlerts: true,
   });
 
   const [accessDenied, setAccessDenied] = useState(false);
@@ -89,23 +88,73 @@ export default function SettingsPage() {
         }
       })
       .catch(() => {});
+    fetch("/api/admin/security-settings", { cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || "Could not load security settings.");
+        setSessionTimeout(String(result.sessionTimeoutMinutes ?? 720));
+      })
+      .catch((error) => setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not load security settings." }));
   }, []);
 
   async function save() {
     setSaving(true);
-    await fetch("/api/admin/restaurant", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: restName, openNow,
-        taxName, taxPercent: Number(taxPercent), additionalTaxes, upiPaymentId,
-      }),
-    });
-    invalidateCache("admin:/api/admin/restaurant");
-    invalidateCache("admin:/api/admin/me");
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
+    setFeedback(null);
+    try {
+      if (tab === "security") {
+        const response = await fetch("/api/admin/security-settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionTimeoutMinutes: Number(sessionTimeout) }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || "Could not save security settings.");
+        setSaved(true);
+        setFeedback({ type: "success", message: result.message || "Security settings saved." });
+        setTimeout(() => setSaved(false), 2500);
+        return;
+      }
+      const response = await fetch("/api/admin/restaurant", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: restName, openNow,
+          taxName, taxPercent: Number(taxPercent), additionalTaxes, upiPaymentId,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || result.message || "Could not save settings.");
+      invalidateCache("admin:/api/admin/restaurant");
+      invalidateCache("admin:/api/admin/me");
+      setSaved(true);
+      setFeedback({ type: "success", message: "Restaurant settings saved." });
+      setTimeout(() => setSaved(false), 2500);
+    } catch (error) {
+      setSaved(false);
+      setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not save settings." });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function changePassword() {
+    setPasswordSaving(true);
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/admin/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(passwordForm),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not update password.");
+      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+      setFeedback({ type: "success", message: result.message || "Password updated successfully." });
+    } catch (error) {
+      setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not update password." });
+    } finally {
+      setPasswordSaving(false);
+    }
   }
 
   async function deactivateAccount() {
@@ -173,11 +222,18 @@ export default function SettingsPage() {
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         <div className="flex items-center justify-between px-4 lg:px-6 py-3.5 border-b border-black/5 bg-white flex-shrink-0">
           <h1 className="text-base lg:text-lg font-semibold text-gray-900">Settings 🌿</h1>
-          <button onClick={save} disabled={saving}
+          <button onClick={() => void save()} disabled={saving || (tab !== "general" && tab !== "tax" && tab !== "security")}
             className="btn-primary bg-[#132A1E] text-white text-sm px-4 py-2 rounded-xl disabled:opacity-60">
             <Save className="h-4 w-4" /> {saving ? "Saving…" : saved ? "Saved ✓" : "Save Changes"}
           </button>
         </div>
+
+        {feedback && (
+          <div role={feedback.type === "error" ? "alert" : "status"} aria-live="polite"
+            className={`mx-4 mt-3 rounded-xl border px-4 py-3 text-sm lg:mx-6 ${feedback.type === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-700"}`}>
+            {feedback.message}
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {tab === "general" && (
@@ -293,19 +349,10 @@ export default function SettingsPage() {
                   <Shield className="h-5 w-5 text-[#132A1E]" />
                   <h2 className="font-semibold text-gray-900">Security Settings</h2>
                 </div>
-                {[
-                  { key: "twoFactor",   label: "Two-Factor Authentication (2FA)", desc: "For admin accounts." },
-                  { key: "loginAlerts", label: "Login Alerts",                    desc: "Notify on new login attempts." },
-                ].map(({ key, label, desc }) => (
-                  <div key={key} className="flex items-center justify-between py-3 border-t border-black/5">
-                    <div>
-                      <p className="text-sm font-medium text-gray-900">{label}</p>
-                      <p className="text-xs text-gray-400">{desc}</p>
-                    </div>
-                    <Toggle checked={(security as any)[key]} onChange={(v) => setSecurity((prev) => ({ ...prev, [key]: v }))} />
-                  </div>
-                ))}
-                <div className="grid grid-cols-2 gap-4 pt-3 border-t border-black/5">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  Two-factor authentication and login alerts are not enabled for this account yet. They are shown as unavailable instead of offering switches that do not take effect.
+                </div>
+                <div className="pt-3 border-t border-black/5">
                   <div>
                     <label className="text-xs font-medium text-gray-600 mb-1 block">Session Timeout</label>
                     <select className="input" value={sessionTimeout} onChange={(e) => setSessionTimeout(e.target.value)}>
@@ -313,16 +360,9 @@ export default function SettingsPage() {
                       <option value="30">30 Minutes</option>
                       <option value="60">1 Hour</option>
                       <option value="240">4 Hours</option>
+                      <option value="720">12 Hours</option>
                     </select>
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">Password Expiry</label>
-                    <select className="input" value={passwordExpiry} onChange={(e) => setPasswordExpiry(e.target.value)}>
-                      <option value="30">30 Days</option>
-                      <option value="60">60 Days</option>
-                      <option value="90">90 Days</option>
-                      <option value="never">Never</option>
-                    </select>
+                    <p className="mt-1 text-xs text-gray-400">Sets the maximum sign-in duration. Changes apply after the next sign-in.</p>
                   </div>
                 </div>
               </div>
@@ -332,10 +372,10 @@ export default function SettingsPage() {
                   <h2 className="font-semibold text-gray-900">Change Password</h2>
                 </div>
                 <div className="space-y-3">
-                  <input className="input" type="password" placeholder="Current password" />
-                  <input className="input" type="password" placeholder="New password" />
-                  <input className="input" type="password" placeholder="Confirm new password" />
-                  <button className="btn-primary bg-[#132A1E] text-white text-sm px-5 py-2.5">Update Password</button>
+                  <input className="input" type="password" autoComplete="current-password" placeholder="Current password" value={passwordForm.currentPassword} onChange={(event) => setPasswordForm((form) => ({ ...form, currentPassword: event.target.value }))} />
+                  <input className="input" type="password" autoComplete="new-password" minLength={8} placeholder="New password (at least 8 characters)" value={passwordForm.newPassword} onChange={(event) => setPasswordForm((form) => ({ ...form, newPassword: event.target.value }))} />
+                  <input className="input" type="password" autoComplete="new-password" minLength={8} placeholder="Confirm new password" value={passwordForm.confirmPassword} onChange={(event) => setPasswordForm((form) => ({ ...form, confirmPassword: event.target.value }))} />
+                  <button type="button" disabled={passwordSaving || !passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmPassword} onClick={() => void changePassword()} className="btn-primary bg-[#132A1E] text-white text-sm px-5 py-2.5 disabled:cursor-not-allowed disabled:opacity-60">{passwordSaving ? "Updating…" : "Update Password"}</button>
                 </div>
               </div>
             </div>

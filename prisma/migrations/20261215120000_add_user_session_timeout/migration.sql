@@ -1,0 +1,2 @@
+ALTER TABLE "User"
+ADD COLUMN "sessionTimeoutMinutes" INTEGER NOT NULL DEFAULT 720;

@@ -116,6 +116,7 @@ model User {
   passwordHash       String
   role               Role
   mustChangePassword Boolean  @default(false)
+  sessionTimeoutMinutes Int    @default(720)
   restaurantId       String? // null for SUPER_ADMIN
   restaurant         Restaurant? @relation(fields: [restaurantId], references: [id])
   supportTickets     SupportTicket[] @relation("SupportTicketCreator")

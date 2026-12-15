@@ -30,7 +30,12 @@ export async function verifyPassword(plain: string, hash: string) {
 // --- Session cookie (HTTP-only, signed JWT) ---------------------------------
 
 export async function createSession(payload: SessionPayload) {
-  const ttlSeconds = payload.role === "KITCHEN" ? KITCHEN_SESSION_TTL_SECONDS : DEFAULT_SESSION_TTL_SECONDS;
+  let ttlSeconds = payload.role === "KITCHEN" ? KITCHEN_SESSION_TTL_SECONDS : DEFAULT_SESSION_TTL_SECONDS;
+  if (payload.role === "OWNER" || payload.role === "STAFF") {
+    const user = await db.user.findUnique({ where: { id: payload.userId }, select: { sessionTimeoutMinutes: true } });
+    const configuredMinutes = user?.sessionTimeoutMinutes ?? 720;
+    if ([15, 30, 60, 240, 720].includes(configuredMinutes)) ttlSeconds = configuredMinutes * 60;
+  }
   const token = await new SignJWT(payload)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
