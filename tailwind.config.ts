@@ -30,8 +30,8 @@ const config: Config = {
         },
       },
       fontFamily: {
-        display: ["Georgia", "serif"],
-        sans: ["Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
+        display: ["Manrope Variable", "Manrope", "Arial", "sans-serif"],
+        sans: ["DM Sans Variable", "DM Sans", "Arial", "sans-serif"],
       },
       keyframes: {
         "slide-up": {
