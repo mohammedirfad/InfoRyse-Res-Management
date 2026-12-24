@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { requireSuperAdmin, tenantErrorResponse } from "@/lib/tenant";
 import { invalidatePublicMenu } from "@/lib/publicMenuCache";
 import { Prisma } from "@prisma/client";
+import { revalidateTag } from "next/cache";
 
 export const dynamic = "force-dynamic";
 
@@ -73,5 +74,57 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       return Response.json({ code: "OWNER_EMAIL_IN_USE", error: "That email address is already assigned to another account." }, { status: 409 });
     }
     return tenantErrorResponse(err);
+  }
+}
+
+const DeleteSchema = z.object({ confirmationName: z.string().trim().min(1).max(100) });
+
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  try {
+    await requireSuperAdmin();
+    const body = DeleteSchema.parse(await req.json());
+    const restaurant = await db.restaurant.findUnique({
+      where: { id: params.id },
+      select: { id: true, name: true, slug: true },
+    });
+    if (!restaurant) return Response.json({ error: "Restaurant not found." }, { status: 404 });
+    if (body.confirmationName !== restaurant.name) {
+      return Response.json({ error: "The restaurant name does not match. Nothing was deleted." }, { status: 400 });
+    }
+
+    await db.$transaction(async (tx) => {
+      const users = await tx.user.findMany({ where: { restaurantId: restaurant.id }, select: { id: true } });
+      const userIds = users.map((user) => user.id);
+
+      await tx.otpCode.deleteMany({ where: { userId: { in: userIds } } });
+      await tx.serviceRequest.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.tableReservation.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.bill.deleteMany({ where: { restaurantId: restaurant.id } });
+
+      const orders = await tx.order.findMany({ where: { restaurantId: restaurant.id }, select: { id: true } });
+      const orderIds = orders.map((order) => order.id);
+      await tx.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
+      await tx.orderStatusHistory.deleteMany({ where: { orderId: { in: orderIds } } });
+      await tx.orderDeliveryStatusHistory.deleteMany({ where: { orderId: { in: orderIds } } });
+      await tx.order.deleteMany({ where: { restaurantId: restaurant.id } });
+
+      await tx.tableSession.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.menuItem.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.category.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.table.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.supportTicket.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.user.deleteMany({ where: { restaurantId: restaurant.id } });
+      await tx.restaurant.delete({ where: { id: restaurant.id } });
+    }, { maxWait: 10_000, timeout: 30_000 });
+
+    invalidatePublicMenu(restaurant.id);
+    revalidateTag("super-restaurants-stats");
+    return Response.json({ ok: true, deletedRestaurantId: restaurant.id, message: `${restaurant.name} and its restaurant data were permanently deleted.` });
+  } catch (error) {
+    if (error instanceof z.ZodError) return Response.json({ error: error.issues[0]?.message || "Type the restaurant name to confirm." }, { status: 400 });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      return Response.json({ error: "Restaurant not found. It may already have been deleted." }, { status: 404 });
+    }
+    return tenantErrorResponse(error);
   }
 }

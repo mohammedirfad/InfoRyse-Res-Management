@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Plus, Search, Filter, X, ExternalLink, ShieldAlert,
   Mail, Phone, MapPin, Building, Copy, Check, Send, Edit3,
-  Ban, CheckCircle2, Lock, UserCheck, AlertTriangle
+  Ban, CheckCircle2, Lock, UserCheck, AlertTriangle, Trash2
 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import { readSuperPageCache, writeSuperPageCache } from "@/lib/superPageCache";
@@ -72,6 +72,10 @@ export default function RestaurantsPage() {
   const [selected, setSelected] = useState<Restaurant | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Restaurant | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Send Email modal
   const [emailModalResto, setEmailModalResto] = useState<Restaurant | null>(null);
@@ -242,6 +246,36 @@ export default function RestaurantsPage() {
     } catch (error) {
       setStatusNotice({ kind: "error", message: error instanceof Error ? error.message : "Could not update restaurant access." });
     } finally { setTogglingId(null); }
+  }
+
+  function openDeleteModal(restaurant: Restaurant) {
+    setDeleteTarget(restaurant);
+    setDeleteConfirmation("");
+    setDeleteError(null);
+  }
+
+  async function deleteRestaurant() {
+    if (!deleteTarget || deleteConfirmation.trim() !== deleteTarget.name) return;
+    const target = deleteTarget;
+    setDeletingId(target.id);
+    setDeleteError(null);
+    try {
+      const response = await fetch(`/api/super/restaurants/${target.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmationName: deleteConfirmation.trim() }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not delete this restaurant.");
+      setDeleteTarget(null);
+      setSelected((current) => current?.id === target.id ? null : current);
+      setStatusNotice({ kind: "success", message: result.message || `${target.name} was permanently deleted.` });
+      void load();
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : "Could not delete this restaurant.");
+    } finally {
+      setDeletingId(null);
+    }
   }
 
 
@@ -540,6 +574,14 @@ export default function RestaurantsPage() {
                             }`}
                           >
                             <Ban className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDeleteModal(r)}
+                            title="Permanently delete restaurant and all its data"
+                            className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors"
+                          >
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
                       </td>
@@ -970,6 +1012,33 @@ export default function RestaurantsPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget && deletingId !== deleteTarget.id) setDeleteTarget(null); }}>
+          <section role="alertdialog" aria-modal="true" aria-labelledby="delete-restaurant-title" aria-describedby="delete-restaurant-description" className="w-full max-w-lg overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-2xl">
+            <div className="flex items-start gap-3 border-b border-rose-100 bg-rose-50 p-5 sm:p-6">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700"><Trash2 className="h-5 w-5" /></span>
+              <div className="min-w-0 flex-1">
+                <h2 id="delete-restaurant-title" className="text-lg font-bold text-slate-950">Permanently delete restaurant?</h2>
+                <p className="mt-1 break-words text-sm font-semibold text-rose-800">{deleteTarget.name}</p>
+              </div>
+              <button type="button" aria-label="Close delete confirmation" disabled={deletingId === deleteTarget.id} onClick={() => setDeleteTarget(null)} className="rounded-lg p-1.5 text-slate-500 hover:bg-white disabled:opacity-50"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="space-y-4 p-5 sm:p-6">
+              <p id="delete-restaurant-description" className="text-sm leading-relaxed text-slate-700">This permanently removes the restaurant, its owner and staff accounts, menu and categories, tables, reservations, orders and histories, bills, service requests, and support tickets. This action cannot be undone.</p>
+              {deleteError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{deleteError}</p>}
+              <label htmlFor="delete-restaurant-confirmation" className="block text-sm font-semibold text-slate-800">Type <span className="select-all">{deleteTarget.name}</span> to confirm</label>
+              <input id="delete-restaurant-confirmation" autoFocus autoComplete="off" disabled={deletingId === deleteTarget.id} value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} className="input w-full" placeholder={deleteTarget.name} />
+              <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+                <button type="button" disabled={deletingId === deleteTarget.id} onClick={() => setDeleteTarget(null)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
+                <button type="button" disabled={deletingId === deleteTarget.id || deleteConfirmation.trim() !== deleteTarget.name} onClick={() => void deleteRestaurant()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50">
+                  <Trash2 className="h-4 w-4" />{deletingId === deleteTarget.id ? "Deleting restaurant…" : "Delete permanently"}
+                </button>
+              </div>
+            </div>
+          </section>
         </div>
       )}
 
