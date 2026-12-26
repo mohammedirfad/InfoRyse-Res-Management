@@ -2,7 +2,7 @@ import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
-import { getCurrentTableSession } from "@/lib/tableSessions";
+import { readTableBill, resolveBillRequests } from "@/lib/tableBillSnapshot";
 import { emitOrderEvent } from "@/lib/events";
 import { getPublicAppUrl } from "@/lib/appUrl";
 import { calculateTaxBreakdown, getTaxRates, taxSummary } from "@/lib/taxes";
@@ -28,8 +28,9 @@ export async function POST(
   req: Request,
   { params }: { params: { tableId: string } },
 ) {
-  const body = Body.parse(await req.json().catch(() => ({})));
   try {
+    const started = performance.now();
+    const body = Body.parse(await req.json().catch(() => ({})));
     const { restaurantId } = await requireRestaurantUser();
 
     const result = await db.$transaction(
@@ -39,7 +40,12 @@ export async function POST(
         // A client can retry after the first request committed but its response
         // was lost. Resolve that retry to the same unpaid bill, provided the
         // submitted session belongs to this restaurant and table.
-        if (body.tableSessionId) {
+        const snapshot = await readTableBill(tx, restaurantId, params.tableId);
+        if (!snapshot) return { error: "Table not found." } as const;
+        const { session, table, restaurant } = snapshot;
+        // In the normal case the locked current session already proves
+        // ownership. Only a retry for a different tab needs historical reads.
+        if (body.tableSessionId && body.tableSessionId !== session?.id) {
           const submittedSession = await tx.tableSession.findFirst({
             where: {
               id: body.tableSessionId,
@@ -62,68 +68,17 @@ export async function POST(
           if (submittedBill?.paymentStatus === "PAID")
             return { error: "This table tab is already settled." } as const;
 
-          const activeSession = await getCurrentTableSession(
-            tx,
-            params.tableId,
-            restaurantId,
-          );
-          if (activeSession?.id !== submittedSession.id) {
-            if (submittedBill) {
-              return {
-                bill: submittedBill,
-                tableId: params.tableId,
-                guestRequested: Boolean(submittedSession.billRequestedAt),
-                resolved: [],
-              } as const;
-            }
+          if (submittedBill) {
             return {
-              error: "This table tab has changed. Refresh the table before generating a bill.",
+              bill: submittedBill,
+              tableId: params.tableId,
+              guestRequested: Boolean(submittedSession.billRequestedAt),
+              resolved: [],
             } as const;
           }
+          return { error: "This table tab has changed. Refresh the table before generating a bill." } as const;
         }
-
-        const current = await getCurrentTableSession(
-          tx,
-          params.tableId,
-          restaurantId,
-        );
-        if (!current)
-          return { error: "This table has no open tab to bill." } as const;
-        if (body.tableSessionId && body.tableSessionId !== current.id) {
-          return {
-            error: "This table tab has already changed. Open the table again.",
-          } as const;
-        }
-
-        const [session, table, restaurant] = await Promise.all([
-          tx.tableSession.findFirst({
-            where: { id: current.id, restaurantId, status: "OPEN" },
-            include: {
-              orders: {
-                where: { status: { not: "CANCELLED" } },
-                include: { items: true },
-                orderBy: { createdAt: "asc" },
-              },
-            },
-          }),
-          tx.table.findFirst({
-            where: { id: params.tableId, restaurantId },
-            select: { id: true, label: true },
-          }),
-          tx.restaurant.findUnique({
-            where: { id: restaurantId },
-            select: {
-              taxName: true,
-              taxPercent: true,
-              additionalTaxes: true,
-              discountActive: true,
-              discountPercent: true,
-              discountName: true,
-            },
-          }),
-        ]);
-        if (!session || !table || !restaurant)
-          return { error: "Table not found." } as const;
+        if (!session) return { error: "This table has no open tab to bill." } as const;
         if (!session.orders.length)
           return { error: "There are no orders on this table yet." } as const;
 
@@ -216,13 +171,11 @@ export async function POST(
           itemsJson: JSON.stringify(items),
         };
 
-        const existing = await tx.bill.findFirst({
-          where: { restaurantId, tableSessionId: session.id },
-          orderBy: { createdAt: "desc" },
-        });
+        const existing = snapshot.preparedBill;
         if (existing?.paymentStatus === "PAID")
           return { error: "This table tab is already settled." } as const;
 
+        const resolved = await resolveBillRequests(tx, restaurantId, session.id);
         let bill;
         if (existing) {
           bill = await tx.bill.update({
@@ -250,40 +203,11 @@ export async function POST(
           });
         }
 
-        // Close the guest's pending bill request in the admin inbox.
-        const resolved = await tx.serviceRequest.findMany({
-          where: {
-            restaurantId,
-            tableSessionId: session.id,
-            requests: { has: "pay_bill" },
-            status: { in: ["PENDING", "IN_PROGRESS"] },
-          },
-          select: {
-            id: true,
-            tableId: true,
-            tableSessionId: true,
-            tableLabel: true,
-            requests: true,
-            custom: true,
-            status: true,
-            createdAt: true,
-          },
-        });
-        if (resolved.length) {
-          await tx.serviceRequest.updateMany({
-            where: { id: { in: resolved.map((request) => request.id) } },
-            data: { status: "COMPLETED" },
-          });
-        }
-
         return {
           bill,
           tableId: table.id,
           guestRequested: Boolean(session.billRequestedAt) || resolved.length > 0,
-          resolved: resolved.map((request) => ({
-            ...request,
-            status: "COMPLETED" as const,
-          })),
+          resolved,
         } as const;
       },
       { maxWait: 15000, timeout: 25000 },
@@ -316,7 +240,7 @@ export async function POST(
       });
     }
 
-    return Response.json({ bill: result.bill, billUrl }, { status: 200 });
+    return Response.json({ bill: result.bill, billUrl }, { headers: { "Server-Timing": `generate;dur=${Math.round(performance.now() - started)}` } });
   } catch (error) {
     if (error instanceof z.ZodError)
       return Response.json({ error: "Invalid bill request" }, { status: 400 });

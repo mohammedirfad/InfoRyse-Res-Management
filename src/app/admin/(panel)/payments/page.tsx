@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   History,
   Clock,
@@ -21,7 +21,9 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { formatRupees, formatTime, formatDate } from "@/lib/utils";
-import { cachedJson, invalidateCache, peekCache } from "@/lib/cachedFetch";
+import { useAdminPanelContext } from "@/components/AdminPanelContext";
+import { watchAdminChanges } from "@/lib/adminRefresh";
+import { fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
 import { installAdaptivePrintStyles } from "@/lib/adaptivePrint";
 
 type StoredBill = {
@@ -55,22 +57,31 @@ const PAYMENT_ICONS: Record<string, any> = {
 };
 
 export default function PaymentsPage() {
-  const initial = peekCache<{ bills?: StoredBill[]; pagination?: { totalPages?: number; total?: number }; totalRevenueCents?: number; paidBillCount?: number }>("admin:/api/admin/bills?page=1&limit=10&search=&paymentMethod=all&paymentStatus=all");
-  const [bills, setBills] = useState<StoredBill[]>(initial?.bills ?? []);
+  const [bills, setBills] = useState<StoredBill[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(initial?.pagination?.totalPages ?? 1);
-  const [totalCount, setTotalCount] = useState(initial?.pagination?.total ?? 0);
-  const [totalRevenue, setTotalRevenue] = useState(initial?.totalRevenueCents ?? 0);
-  const [paidBillCount, setPaidBillCount] = useState(initial?.paidBillCount ?? 0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [totalRevenue, setTotalRevenue] = useState(0);
+  const [paidBillCount, setPaidBillCount] = useState(0);
   const [search, setSearch] = useState("");
   const [methodFilter, setMethodFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedBillDetail, setSelectedBillDetail] = useState<StoredBill | null>(null);
-  const [restaurantName, setRestaurantName] = useState(() => peekCache<{ restaurant?: { name?: string } }>("admin:/api/admin/me")?.restaurant?.name ?? "");
+  const { restaurantName } = useAdminPanelContext();
+  const sequence = useRef(0);
+  type PaymentData = { bills: StoredBill[]; pagination: { totalPages: number; total: number }; totalRevenueCents: number; paidBillCount: number };
+  const apply = (data: PaymentData) => {
+    setBills(data.bills);
+    setTotalPages(data.pagination.totalPages);
+    setTotalCount(data.pagination.total);
+    setTotalRevenue(data.totalRevenueCents);
+    setPaidBillCount(data.paidBillCount);
+  };
 
   const fetchBills = useCallback(
     async (targetPage = page, force = false) => {
+      const seq = ++sequence.current;
       try {
         setLoading(true);
         const query = new URLSearchParams({
@@ -83,46 +94,29 @@ export default function PaymentsPage() {
         const url = `/api/admin/bills?${query.toString()}`;
         if (force) invalidateCache(`admin:${url}`);
 
-        const [billsData, meData] = await Promise.all([
-          cachedJson<any>(`admin:${url}`, url, { ttlMs: 15_000 }),
-          cachedJson<{ restaurant?: { name?: string } }>("admin:/api/admin/me", "/api/admin/me"),
-        ]);
-
-        const data = billsData.data;
-        setBills(data.bills ?? []);
-        setTotalPages(data.pagination?.totalPages ?? 1);
-        setTotalCount(data.pagination?.total ?? 0);
-        setTotalRevenue(data.totalRevenueCents ?? 0);
-        setPaidBillCount(data.paidBillCount ?? 0);
-        if (meData.data?.restaurant?.name) setRestaurantName(meData.data.restaurant.name);
+        const data = await fetchJsonCached<PaymentData>(`admin:${url}`, url);
+        if (seq === sequence.current) apply(data);
       } catch (err) {
         console.error("Failed to fetch bills:", err);
       } finally {
-        setLoading(false);
+        if (seq === sequence.current) setLoading(false);
       }
     },
     [page, search, methodFilter, statusFilter]
   );
 
   useEffect(() => {
-    fetchBills(page);
-  }, [fetchBills]);
+    const cached = peekCache<PaymentData>("admin:/api/admin/bills?page=1&limit=10&search=&paymentMethod=all&paymentStatus=all", 60_000);
+    if (cached) apply(cached);
+  }, []);
 
   useEffect(() => {
-    const onRestaurantEvent = (event: Event) => {
-      if (["resync", "bill_updated"].includes((event as CustomEvent).detail?.type)) {
-        invalidateCache("admin:/api/admin/bills");
-        void fetchBills(page);
-      }
-    };
-    const onVisible = () => { if (document.visibilityState === "visible") void fetchBills(page); };
-    window.addEventListener("inforyse:restaurant-event", onRestaurantEvent);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.removeEventListener("inforyse:restaurant-event", onRestaurantEvent);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [fetchBills, page]);
+    let stop: (() => void) | undefined;
+    const timer = window.setTimeout(() => {
+      stop = watchAdminChanges(() => fetchBills(), ({ type }) => type === "bill_updated", undefined, true);
+    }, search.trim() ? 250 : 0);
+    return () => { ++sequence.current; clearTimeout(timer); stop?.(); };
+  }, [fetchBills, search]);
 
   // Thermal Print Receipt
   function printBill(b: StoredBill) {

@@ -14,7 +14,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${params.id}))::text AS "locked"`;
       const order = await tx.order.findFirst({
         where: { id: params.id, restaurantId, orderType: { in: ["DINE_IN", "TAKEAWAY", "DELIVERY"] } },
-        select: { id: true, orderNumber: true, orderType: true, status: true, deliveryStatus: true, deliveryTrackingToken: true, kitchenClaimedById: true },
+        select: { id: true, orderNumber: true, tableId: true, orderType: true, status: true, deliveryStatus: true, deliveryTrackingToken: true, kitchenClaimedById: true },
       });
       if (!order) return { error: "Kitchen order not found.", statusCode: 404 as const };
       if (order.orderType === "DELIVERY" && order.deliveryStatus !== "CONFIRMED") {
@@ -42,13 +42,13 @@ export async function POST(request: Request, { params }: { params: { id: string 
       });
       if (updated.count !== 1) return { error: "Another kitchen screen updated this order. Refresh and try again.", statusCode: 409 as const };
       await tx.orderStatusHistory.create({ data: { orderId: order.id, status: nextStatus, changedBy: userId, createdAt: changedAt } });
-      return { orderId: order.id, orderNumber: order.orderNumber, orderType: order.orderType, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryTrackingToken: order.deliveryTrackingToken, changedAt };
+      return { orderId: order.id, tableId: order.tableId, orderNumber: order.orderNumber, orderType: order.orderType, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryTrackingToken: order.deliveryTrackingToken, changedAt };
     }, { maxWait: 10_000, timeout: 15_000 });
     if ("error" in result) return Response.json({ error: result.error }, { status: result.statusCode });
     await emitOrderEvent({
       restaurantId,
       type: "order_updated",
-      data: { orderId: result.orderId, orderNumber: result.orderNumber, status: result.status, deliveryStatus: result.deliveryStatus, orderType: result.orderType, deliveryToken: result.deliveryTrackingToken },
+      data: { orderId: result.orderId, tableId: result.tableId, orderNumber: result.orderNumber, status: result.status, deliveryStatus: result.deliveryStatus, orderType: result.orderType, deliveryToken: result.deliveryTrackingToken },
     });
     return Response.json({ order: { id: result.orderId, orderNumber: result.orderNumber, status: result.status, claimedBy: userId, claimedAt: result.changedAt } }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

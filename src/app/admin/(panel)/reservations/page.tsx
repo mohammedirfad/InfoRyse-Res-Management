@@ -1,5 +1,7 @@
 "use client";
 
+import { watchAdminChanges } from "@/lib/adminRefresh";
+import { fetchJsonCached } from "@/lib/cachedFetch";
 import { useCallback, useEffect, useState } from "react";
 import { CalendarDays, Check, Clock3, Phone, RefreshCw, Users, X } from "lucide-react";
 
@@ -14,20 +16,12 @@ export default function ReservationsPage() {
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
-      const response = await fetch("/api/admin/reservations", { cache: "no-store" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load reservations.");
+      const data = await fetchJsonCached<{ reservations: Reservation[] }>("admin:/api/admin/reservations", "/api/admin/reservations");
       setReservations(data.reservations ?? []); setError("");
     } catch (e) { setError(e instanceof Error ? e.message : "Could not load reservations."); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, 20_000);
-    const onEvent = () => { void load(); };
-    window.addEventListener("inforyse:restaurant-event", onEvent);
-    return () => { clearInterval(timer); window.removeEventListener("inforyse:restaurant-event", onEvent); };
-  }, [load]);
+  useEffect(() => watchAdminChanges(load, ({ type }) => type.startsWith("reservation_"), 20_000, true), [load]);
   async function update(reservation: Reservation, status: "SEATED" | "COMPLETED" | "CANCELLED") {
     setBusy(reservation.id); setError("");
     try {

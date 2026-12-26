@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
-import { requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
-import { getCurrentTableSession } from "@/lib/tableSessions";
+import { requireFastRestaurantUser, requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
+import { readTableBill } from "@/lib/tableBillSnapshot";
+import { getOrCreateCurrentTableSession } from "@/lib/tableSessions";
 import { calculateTaxBreakdown, getTaxRates, taxSummary } from "@/lib/taxes";
 import { z } from "zod";
 
@@ -31,94 +32,37 @@ export async function GET(
   { params }: { params: { tableId: string } }
 ) {
   try {
-    const { restaurantId } = await requireRestaurantUser();
+    const started = performance.now();
+    // The snapshot checks restaurant activity in the same query as the table.
+    const { restaurantId } = await requireFastRestaurantUser();
+    const snapshot = await readTableBill(db, restaurantId, params.tableId);
+    if (!snapshot) return Response.json({ error: "Table not found" }, { status: 404 });
+    const { table, restaurant } = snapshot;
+    let { session, preparedBill } = snapshot;
 
-    const [table, restaurant] = await Promise.all([
-      db.table.findFirst({
-        where: { id: params.tableId, restaurantId },
-        select: { id: true, label: true, section: true, status: true },
-      }),
-      db.restaurant.findUnique({
-        where: { id: restaurantId },
-        select: {
-          name: true,
-          taxName: true,
-          taxPercent: true,
-          additionalTaxes: true,
-          discountActive: true,
-          discountPercent: true,
-          discountName: true,
-        },
-      }),
-    ]);
-
-    if (!table) return Response.json({ error: "Table not found" }, { status: 404 });
-
-    // 1) Get the currently open session
-    const currentSession = await getCurrentTableSession(db, params.tableId, restaurantId);
-    let session = currentSession ? await db.tableSession.findUnique({
-      where: { id: currentSession.id },
-      include: {
-        orders: {
-          where:   { status: { not: "CANCELLED" } },
-          include: { items: true },
-          orderBy: { createdAt: "asc" },
-        },
-      },
-    }) : null;
-
-    // 2) Resilient fallback: Only check if there are active unlinked orders placed for this table
-    // (e.g. guest ordered directly before session was created). NEVER resurrect completed or cancelled orders!
-    if (!session || session.orders.length === 0) {
-      const recentOrders = await db.order.findMany({
-        where: {
-          tableId: params.tableId,
-          restaurantId,
-          tableSessionId: null,
-          status: { in: ["NEW", "ACCEPTED", "PREPARING", "READY"] },
-          createdAt: { gte: new Date(Date.now() - 4 * 60 * 60 * 1000) },
-        },
-        include: { items: true },
-        orderBy: { createdAt: "asc" },
+    // Legacy orders may predate shared sessions. Only enter the repair
+    // transaction when an unlinked order exists, then re-check under lock.
+    if (snapshot.hasUnlinked) {
+      const unlinked = {
+        restaurantId, tableId: params.tableId, tableSessionId: null,
+        status: { in: ["NEW", "ACCEPTED", "PREPARING", "READY"] as import("@prisma/client").OrderStatus[] },
+        createdAt: { gte: new Date(Date.now() - 4 * 60 * 60 * 1000) },
+      };
+      const repaired = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${params.tableId}))::text AS "locked"`;
+        if (await tx.order.findFirst({ where: unlinked, select: { id: true } })) {
+          const current = await getOrCreateCurrentTableSession(tx, params.tableId, restaurantId);
+          await tx.order.updateMany({ where: unlinked, data: { tableSessionId: current.id } });
+          await tx.table.updateMany({ where: { id: params.tableId, restaurantId }, data: { status: "OCCUPIED" } });
+        }
+        return readTableBill(tx, restaurantId, params.tableId);
       });
-
-      if (recentOrders.length > 0) {
-        if (!session) {
-          const createdSession = await db.tableSession.create({
-            data: { tableId: params.tableId, restaurantId, status: "OPEN" },
-          });
-          await db.order.updateMany({
-            where: { id: { in: recentOrders.map((o) => o.id) } },
-            data:  { tableSessionId: createdSession.id },
-          });
-          session = {
-            ...createdSession,
-            orders: recentOrders,
-          } as any;
-        } else {
-          // Open session had 0 orders, link any unlinked active orders
-          await db.order.updateMany({
-            where: { id: { in: recentOrders.map((o) => o.id) } },
-            data:  { tableSessionId: session.id },
-          });
-          session = {
-            ...session,
-            orders: recentOrders,
-          } as any;
-        }
-
-        // Also ensure table status is OCCUPIED only if there are active uncompleted orders
-        if (table.status !== "OCCUPIED") {
-          await db.table.update({
-            where: { id: table.id },
-            data:  { status: "OCCUPIED" },
-          });
-          table.status = "OCCUPIED" as any;
-        }
-      }
+      if (!repaired) return Response.json({ error: "Table not found" }, { status: 404 });
+      session = repaired.session;
+      preparedBill = repaired.preparedBill;
+      table.status = repaired.table.status;
     }
-
-    if (!session || !session.orders || session.orders.length === 0) {
+    if (!session?.orders.length) {
       return new Response(
         JSON.stringify({
           session: null,
@@ -132,17 +76,12 @@ export async function GET(
         {
           headers: {
             "Content-Type": "application/json",
-            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Cache-Control": "private, no-store",
+            "Server-Timing": `bill;dur=${Math.round(performance.now() - started)}`,
           },
         }
       );
     }
-
-    const preparedBill = await db.bill.findFirst({
-      where: { restaurantId, tableId: params.tableId, tableSessionId: session.id },
-      orderBy: { createdAt: "desc" },
-      select: { customerPhone: true, customerEmail: true },
-    });
 
     // Aggregate all items across all orders in this session
     const allItems: Record<string, {
@@ -223,7 +162,8 @@ export async function GET(
       {
         headers: {
           "Content-Type": "application/json",
-          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "Cache-Control": "private, no-store",
+          "Server-Timing": `bill;dur=${Math.round(performance.now() - started)}`,
         },
       }
     );

@@ -6,7 +6,8 @@ import {
   Users, Wifi, QrCode, CheckCircle, AlertCircle,
   Clock, Wrench, LayoutGrid, List, ChevronRight, Phone
 } from "lucide-react";
-import { cachedJson, fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
+import { watchAdminChanges } from "@/lib/adminRefresh";
+import { fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
 
 type Table = {
   id: string; label: string; section: string | null;
@@ -39,7 +40,7 @@ export default function TablesPage() {
   const [tableBusy, setTableBusy] = useState(false);
   const [filterSection, setFilterSection] = useState("all");
   const [availabilityFilter, setAvailabilityFilter] = useState<"all" | "available">("all");
-  const [profilePhone, setProfilePhone] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   // Cache-first: the list paints instantly, then refreshes in the background.
   const load = useCallback(async (bust = false) => {
@@ -49,32 +50,20 @@ export default function TablesPage() {
     }
     try {
       if (bust) invalidateCache("admin:/api/admin/tables");
-      const [data, profile] = await Promise.all([
-        fetchJsonCached<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables"),
-        cachedJson<{ restaurant?: { contactPhone?: string | null } }>("admin:/api/admin/me", "/api/admin/me").catch(() => ({ data: {} } as { data: { restaurant?: { contactPhone?: string | null } } })),
-      ]);
+      const data = await fetchJsonCached<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables");
+      setRefreshFailed(false);
       const list: Table[] = data.tables ?? [];
       setTables(list);
-      setProfilePhone(profile.data.restaurant?.contactPhone ?? "");
       setSelected((current) => current ? list.find((table) => table.id === current.id) ?? current : current);
     } catch {
-      /* Keep the cached list on screen if the refresh fails. */
+      setRefreshFailed(true);
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    const refresh = (event: Event) => {
-      const type = (event as CustomEvent<{ type?: string }>).detail?.type;
-      if (["reservation_created", "reservation_updated", "service_request_created", "service_request_updated", "order_created", "order_updated", "bill_updated", "resync"].includes(type ?? "")) {
-        invalidateCache("admin:/api/admin/tables");
-        void load(true);
-      }
-    };
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") { invalidateCache("admin:/api/admin/tables"); void load(true); } }, 20_000);
-    window.addEventListener("inforyse:restaurant-event", refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener("inforyse:restaurant-event", refresh); };
-  }, [load]);
+  useEffect(() => watchAdminChanges(load, ({ type, data }) =>
+    (data?.order?.orderType ?? data?.orderType) !== "DELIVERY" &&
+    ["reservation_created", "reservation_updated", "service_request_created", "service_request_updated", "order_created", "order_updated", "bill_updated"].includes(type),
+    20_000, true), [load]);
 
   async function setStatus(table: Table, status: string) {
     setUpdatingStatus(true);
@@ -163,7 +152,7 @@ export default function TablesPage() {
     (filterSection === "all" || (table.section ?? "General") === filterSection)
       && (availabilityFilter === "all" || table.status === "AVAILABLE")
   );
-  const restaurantPhone = profilePhone || tables.find((table) => table.restaurantPhone)?.restaurantPhone;
+  const restaurantPhone = tables.find((table) => table.restaurantPhone)?.restaurantPhone;
 
   const counts = {
     total:    tables.length,
@@ -187,6 +176,7 @@ export default function TablesPage() {
               <p className="text-white/50 text-sm mt-0.5">Monitor occupancy, manage reservations, generate QR codes</p>
             </div>
             <div className="flex items-center gap-2">
+              {refreshFailed && <span role="alert">Could not refresh tables. Retrying…</span>}
               {restaurantPhone && <a href={`tel:${restaurantPhone}`} className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm font-semibold text-white hover:bg-white/20"><Phone className="h-4 w-4" />Call to book</a>}
               <button onClick={() => setViewMode(m => m === "floor" ? "list" : "floor")}
                 className="flex items-center gap-2 bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm px-4 py-2 rounded-xl transition-colors">

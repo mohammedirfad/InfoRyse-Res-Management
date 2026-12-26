@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { formatRupees, formatTime } from "@/lib/utils";
 import { fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
-import { saveAdminRouteData } from "@/lib/adminPrefetch";
 import OrderMenuPicker from "@/components/OrderMenuPicker";
 import { AdminOrderCard, AdminOrderTableRow, type OrderRowData } from "@/components/AdminOrderRow";
 import OrderArrivalToast from "@/components/OrderArrivalToast";
@@ -186,7 +185,6 @@ export default function OrdersPage() {
       }>(`admin:${url}`, url);
       const latestStatus = tabRef.current === "All" ? "all" : tabRef.current.toLowerCase();
       if (queryKey !== `${latestStatus}|${searchRef.current.trim()}`) return;
-      saveAdminRouteData(url, data);
       const list: Order[] = data.orders ?? [];
       for (const order of list) orderStatusById.current.set(order.id, order.status);
       const sameQuery = currentQueryKey.current === queryKey;
@@ -212,6 +210,7 @@ export default function OrdersPage() {
               || Boolean(order.table?.label.toLowerCase().includes(normalizedSearch))
               || order.items.some((item) => item.nameSnapshot.toLowerCase().includes(normalizedSearch));
           };
+          if (currentPage.current === 1) return list;
           return [...list, ...current.filter((order) => !freshIds.has(order.id) && stillMatches(order))];
         });
       } else {
@@ -288,14 +287,13 @@ export default function OrdersPage() {
       const requestedStatus = tabRef.current === "All" ? "all" : tabRef.current.toLowerCase();
       const requestedQueryKey = `${requestedStatus}|${searchRef.current.trim()}`;
       const queryChanged = currentQueryKey.current !== requestedQueryKey;
-      if (queryChanged) setOrders([]);
-      currentQueryKey.current = "";
+      if (queryChanged) {
+        setOrders([]);
+        setHasMore(true);
+        setTotalOrders(0);
+        setLoading(true);
+      }
       currentPage.current = 1;
-      setOrders([]);
-      setHasMore(true);
-      setTotalOrders(0);
-      setLoading(true);
-      invalidateCache("admin:/api/admin/orders");
       void load(1, false, false);
     };
     timer = window.setTimeout(refresh, delay);
@@ -308,12 +306,12 @@ export default function OrdersPage() {
   useEffect(() => {
     const onRestaurantEvent = (event: Event) => {
       const detail = (event as CustomEvent).detail;
+      const payload = detail?.data?.order ?? detail?.data;
+      if (payload?.orderType === "DELIVERY" && !["COMPLETED", "CANCELLED"].includes(payload.status)) return;
       if (detail?.type === "resync") {
-        invalidateCache("admin:/api/admin/orders");
         if (isFetching.current || isLoadingMore.current) refreshQueued.current = true;
         else void load(1, false, true);
       } else if (detail?.type === "order_created") {
-        invalidateCache("admin:/api/admin/orders");
         const data = detail.data?.order ?? detail.data ?? {};
         // The public event includes the full order so live updates do not need
         // to issue three list queries for every incoming ticket.
@@ -322,6 +320,7 @@ export default function OrdersPage() {
           else void load(1, false, true);
           return;
         }
+        if (isFetching.current || isLoadingMore.current) refreshQueued.current = true;
         const freshOrder = data as Order;
         const activeTab = tabRef.current;
         const normalizedSearch = searchRef.current.trim().toLowerCase().replace(/^#/, "");
@@ -342,7 +341,6 @@ export default function OrdersPage() {
           if (freshOrder.status === "NEW") setArrivalToastOrder(freshOrder);
         }
       } else if (detail?.type === "order_updated") {
-        invalidateCache("admin:/api/admin/orders");
         const update = detail.data ?? {};
         const previousStatus = orderStatusById.current.get(update.orderId);
         const found = Boolean(previousStatus);
@@ -387,8 +385,9 @@ export default function OrdersPage() {
           });
           }
         }
-        if (!found && (isFetching.current || isLoadingMore.current)) refreshQueued.current = true;
+        if (isFetching.current || isLoadingMore.current) refreshQueued.current = true;
         else if (!found) void load(1, false, true);
+
       }
     };
     const onVisible = () => {

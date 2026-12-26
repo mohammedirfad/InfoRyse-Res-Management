@@ -119,7 +119,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await emitOrderEvent({
       restaurantId,
       type: "order_updated",
-      data: { orderId: order.id, orderNumber: order.orderNumber, tableId: order.tableId, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryToken: order.deliveryTrackingToken },
+      data: { orderType: order.orderType, orderId: order.id, orderNumber: order.orderNumber, tableId: order.tableId, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryToken: order.deliveryTrackingToken },
     });
     broadcastMs = performance.now() - broadcastStartedAt;
 

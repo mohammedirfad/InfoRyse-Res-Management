@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
+import { emitOrderEvent } from "@/lib/events";
 import { requireFastRestaurantUser, requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
-import { getCurrentTableSession } from "@/lib/tableSessions";
+import { readTableBill, resolveBillRequests } from "@/lib/tableBillSnapshot";
 import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { getPublicAppUrl } from "@/lib/appUrl";
@@ -17,7 +18,7 @@ export async function GET(req: Request) {
     const { restaurantId, role } = await requireFastRestaurantUser();
     const url = new URL(req.url);
     const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10));
-    const limit = Math.max(1, parseInt(url.searchParams.get("limit") ?? "10", 10));
+    const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") ?? "10", 10) || 10));
     const search = (url.searchParams.get("search") ?? "").trim();
     const paymentMethod = (url.searchParams.get("paymentMethod") ?? "all").trim().toUpperCase();
     const paymentStatus = (url.searchParams.get("paymentStatus") ?? "all").trim().toUpperCase();
@@ -89,20 +90,22 @@ export async function GET(req: Request) {
       ...(whereClause.paymentMethod ? { paymentMethod: whereClause.paymentMethod } : {}),
       ...(exportAll && whereClause.OR ? { OR: whereClause.OR } : {}),
     };
-    const [totalBills, totalRevenueAgg] = await Promise.all([
+    const [totalBills, totalRevenueAgg, bills] = await Promise.all([
       db.bill.count({ where: whereClause }),
       db.bill.aggregate({ where: revenueWhere, _sum: { totalCents: true }, _count: { _all: true } }),
+      db.bill.findMany({
+        where: whereClause,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...(!exportAll ? { skip: (page - 1) * limit, take: limit } : {}),
+      }),
     ]);
     const totalRevenueCents = totalRevenueAgg._sum.totalCents ?? 0;
     const paidBillCount = totalRevenueAgg._count._all;
 
     if (exportAll) {
-      const allBills = await db.bill.findMany({
-        where: whereClause,
-        orderBy: { createdAt: "desc" },
-      });
+
       return Response.json({
-        bills: allBills,
+        bills,
         total: totalBills,
         totalRevenueCents,
         paidBillCount,
@@ -110,12 +113,7 @@ export async function GET(req: Request) {
     }
 
     const totalPages = Math.ceil(totalBills / limit) || 1;
-    const bills = await db.bill.findMany({
-      where: whereClause,
-      orderBy: { createdAt: "desc" },
-      skip: (page - 1) * limit,
-      take: limit,
-    });
+
 
     return Response.json({
       bills,
@@ -174,20 +172,12 @@ export async function POST(req: Request) {
     // or submit a client-edited total.
     const result = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${tableId}))::text AS "locked"`;
-      const currentSession = await getCurrentTableSession(tx, tableId, restaurantId);
-      if (!currentSession || currentSession.id !== tableSessionId) {
+      const snapshot = await readTableBill(tx, restaurantId, tableId);
+      if (!snapshot?.session || snapshot.session.id !== tableSessionId) {
         return { error: "This table session has expired or was already settled." } as const;
       }
-
-      const [activeSession, table, restaurant] = await Promise.all([
-        tx.tableSession.findFirst({
-          where: { id: tableSessionId, tableId, restaurantId, status: "OPEN" },
-          include: { orders: { where: { status: { not: "CANCELLED" } }, include: { items: true }, orderBy: { createdAt: "asc" } } },
-        }),
-        tx.table.findFirst({ where: { id: tableId, restaurantId }, select: { label: true } }),
-        tx.restaurant.findUnique({ where: { id: restaurantId }, select: { taxName: true, taxPercent: true, additionalTaxes: true, discountActive: true, discountPercent: true, discountName: true } }),
-      ]);
-      if (!activeSession || !table || !restaurant || activeSession.orders.length === 0) {
+      const { session: activeSession, table, restaurant, preparedBill: previousBill } = snapshot;
+      if (activeSession.orders.length === 0) {
         return { error: "There are no active orders to settle for this table." } as const;
       }
       const itemMap = new Map<string, { name: string; unitPrice: number; quantity: number; subtotal: number }>();
@@ -213,17 +203,12 @@ export async function POST(req: Request) {
       const packingCents = activeSession.packingCents ?? 0;
       const totalCents = discountedSubtotal + taxCents + packingCents;
 
-      const previousBill = await tx.bill.findFirst({
-        where: { restaurantId, tableSessionId },
-        orderBy: { createdAt: "desc" },
-      });
+
       if (previousBill?.paymentStatus === "PAID") return { error: "This table session is already paid." } as const;
       if (!(customerPhone || previousBill?.customerPhone || activeSession.orders.find((order) => order.customerPhone)?.customerPhone) && !(customerEmail || previousBill?.customerEmail || activeSession.orders.find((order) => order.customerEmail)?.customerEmail)) {
         return { error: "Enter a customer phone number or email address before settling the bill." } as const;
       }
 
-      // Serialize bill-number allocation across tables in the same restaurant.
-      await tx.$queryRaw`SELECT id FROM "Restaurant" WHERE id = ${restaurantId} FOR UPDATE`;
       let bill;
       const now = new Date();
       const billFields = {
@@ -248,36 +233,12 @@ export async function POST(req: Request) {
         paidAt: now,
         itemsJson: JSON.stringify(items),
       };
-      if (previousBill) {
-        bill = await tx.bill.update({
-          where: { id: previousBill.id },
-          data: {
-            shareToken: previousBill.shareToken || randomBytes(32).toString("base64url"),
-            ...billFields,
-          },
-        });
-      } else {
-        const lastBill = await tx.bill.findFirst({ where: { restaurantId }, orderBy: { billNumber: "desc" }, select: { billNumber: true } });
-        bill = await tx.bill.create({
-          data: {
-            restaurantId,
-            tableSessionId,
-            billNumber: (lastBill?.billNumber ?? 1000) + 1,
-            shareToken: randomBytes(32).toString("base64url"),
-            ...billFields,
-          },
-        });
-      }
-
       // If open session exists, mark as finalized and paid
       await tx.tableSession.update({
         where: { id: tableSessionId },
         data: { status: "FINALIZED", finalizedAt: new Date(), paidAt: new Date(), billRequestedAt: null },
       });
-      const resolvedBillRequest = await tx.serviceRequest.updateMany({
-        where: { restaurantId, tableSessionId, requests: { has: "pay_bill" }, status: { in: ["PENDING", "IN_PROGRESS"] } },
-        data: { status: "COMPLETED" },
-      });
+      const resolved = await resolveBillRequests(tx, restaurantId, tableSessionId);
       const unservedOrders = await tx.order.findMany({
         where: { tableSessionId, restaurantId, status: { in: ["NEW", "ACCEPTED", "PREPARING", "READY"] } },
         select: { id: true },
@@ -298,13 +259,35 @@ export async function POST(req: Request) {
 
       }
 
-      return { bill, resolvedBillRequest: resolvedBillRequest.count > 0 } as const;
+      if (previousBill) {
+        bill = await tx.bill.update({
+          where: { id: previousBill.id },
+          data: {
+            shareToken: previousBill.shareToken || randomBytes(32).toString("base64url"),
+            ...billFields,
+          },
+        });
+      } else {
+        // Only a new number needs to serialize across tables.
+        await tx.$queryRaw`SELECT id FROM "Restaurant" WHERE id = ${restaurantId} FOR UPDATE`;
+        const lastBill = await tx.bill.findFirst({ where: { restaurantId }, orderBy: { billNumber: "desc" }, select: { billNumber: true } });
+        bill = await tx.bill.create({
+          data: {
+            restaurantId,
+            tableSessionId,
+            billNumber: (lastBill?.billNumber ?? 1000) + 1,
+            shareToken: randomBytes(32).toString("base64url"),
+            ...billFields,
+          },
+        });
+      }
+
+      return { bill, resolved } as const;
     }, { maxWait: 10000, timeout: 20000 });
     if ("error" in result) return Response.json({ error: result.error }, { status: 409 });
     const createdBill = result.bill;
 
     // Real-time broadcast to admin panel and tables
-    const { emitOrderEvent } = await import("@/lib/events");
     void emitOrderEvent({
       restaurantId,
       type: "bill_updated",
@@ -317,9 +300,8 @@ export async function POST(req: Request) {
         paymentStatus: createdBill.paymentStatus,
       },
     });
-    if (result.resolvedBillRequest) {
-      const request = await db.serviceRequest.findFirst({ where: { restaurantId, tableSessionId: createdBill.tableSessionId, requests: { has: "pay_bill" }, status: "COMPLETED" }, orderBy: { updatedAt: "desc" }, select: { id: true, tableId: true, tableSessionId: true, tableLabel: true, requests: true, custom: true, status: true, createdAt: true } });
-      if (request) void emitOrderEvent({ restaurantId, type: "service_request_updated", data: { request } });
+    for (const request of result.resolved) {
+      void emitOrderEvent({ restaurantId, type: "service_request_updated", data: { request } });
     }
     return Response.json({ bill: createdBill, billUrl: createdBill.shareToken ? `${getPublicAppUrl(req.url)}/bill/${createdBill.shareToken}` : null }, { status: 201 });
   } catch (err) {

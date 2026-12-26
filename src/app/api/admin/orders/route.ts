@@ -1,25 +1,10 @@
+import { Prisma } from "@prisma/client";
+import { getDashboard } from "@/lib/adminDashboard";
 import { db } from "@/lib/db";
 import { requireFastRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
 import { unstable_cache } from "next/cache";
 
 export const dynamic = "force-dynamic";
-
-function getCachedOrderStatusCounts(restaurantId: string, includeDeliveryHistory: boolean) {
-  return unstable_cache(
-    () => db.order.groupBy({
-      by: ["status"],
-      where: {
-        restaurantId,
-        ...(includeDeliveryHistory ? {} : { orderType: { not: "DELIVERY" } }),
-        createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
-        NOT: { idempotencyKey: { startsWith: "assist_" } },
-      },
-      _count: { _all: true },
-    }),
-    ["admin-order-status-counts-v2", restaurantId, includeDeliveryHistory ? "with-delivery-history" : "kitchen-orders"],
-    { revalidate: 5, tags: [`admin-order-status-counts:${restaurantId}`] },
-  )();
-}
 
 const getCachedAnalytics = unstable_cache(async (restaurantId: string, startIso: string, endIso: string) => {
   const start = new Date(startIso);
@@ -72,10 +57,15 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const dashboardView = url.searchParams.get("view") === "dashboard";
     const analyticsView = url.searchParams.get("view") === "analytics";
-    const paginatedView = !dashboardView && !analyticsView;
-    // Dashboard only needs today's meals; the orders board needs the recent
-    // window. Filtering in SQL keeps the payload small and the response fast.
-    const days = dashboardView ? 2 : 30;
+    if (dashboardView) {
+      const started = performance.now();
+      const data = await getDashboard(restaurantId);
+      return Response.json(data, { headers: {
+        "Cache-Control": "private, no-store",
+        "Server-Timing": `dashboard;dur=${Math.round(performance.now() - started)}`,
+      } });
+    }
+    const days = 30;
     const createdAt: { gte: Date; lte?: Date } = { gte: new Date(Date.now() - days * 24 * 60 * 60 * 1000) };
     if (analyticsView) {
       if (role !== "OWNER") return Response.json({ error: "Forbidden" }, { status: 403 });
@@ -100,100 +90,70 @@ export async function GET(request: Request) {
     const requestedStatus = url.searchParams.get("status") ?? "all";
     // Active deliveries have their own workflow in Home Deliveries. Once
     // completed or cancelled, include them in the shared order history.
-    const includeDeliveryHistory = dashboardView || requestedStatus === "completed" || requestedStatus === "cancelled";
-    const baseWhere: any = {
-      restaurantId,
-      ...(!includeDeliveryHistory ? { orderType: { not: "DELIVERY" } } : {}),
-      createdAt,
-      NOT: { idempotencyKey: { startsWith: "assist_" } },
-    };
-    const where: any = { ...baseWhere };
     const requestedLimit = Number.parseInt(url.searchParams.get("limit") ?? "25", 10);
     const limit = Math.min(100, Math.max(1, Number.isFinite(requestedLimit) ? requestedLimit : 25));
     const requestedPage = Number.parseInt(url.searchParams.get("page") ?? "1", 10);
     const page = Math.max(1, Number.isFinite(requestedPage) ? requestedPage : 1);
 
-    if (paginatedView) {
-      const status = requestedStatus;
-      if (status === "new") where.status = { in: ["NEW", "ACCEPTED"] };
-      else if (["preparing", "ready", "completed", "cancelled"].includes(status)) {
-        where.status = status.toUpperCase();
-      }
-      const search = url.searchParams.get("search")?.trim();
-      if (search) {
-        const orderNumber = Number.parseInt(search.replace(/^#/, ""), 10);
-        where.OR = [
-          ...(Number.isFinite(orderNumber) ? [{ orderNumber }] : []),
-          { customerName: { contains: search, mode: "insensitive" } },
-          { customerPhone: { contains: search, mode: "insensitive" } },
-          { table: { is: { label: { contains: search, mode: "insensitive" } } } },
-          { items: { some: { nameSnapshot: { contains: search, mode: "insensitive" } } } },
-        ];
-      }
-    }
+    const started = performance.now();
+    const statusFilter = requestedStatus === "new"
+      ? Prisma.sql`AND o.status IN ('NEW','ACCEPTED')`
+      : ["preparing","ready","completed","cancelled"].includes(requestedStatus)
+        ? Prisma.sql`AND o.status = ${requestedStatus.toUpperCase()}::"OrderStatus"`
+        : Prisma.empty;
+    const search = url.searchParams.get("search")?.trim().slice(0, 100);
+    const pattern = "%" + search + "%";
+    const searchFilter = search ? Prisma.sql`AND (
+      o."orderNumber"::text = ${search.replace(/^#/, "")}
+      OR o."customerName" ILIKE ${pattern} OR o."customerPhone" ILIKE ${pattern}
+      OR EXISTS (SELECT 1 FROM "Table" t WHERE t.id = o."tableId" AND t."restaurantId" = o."restaurantId" AND t.label ILIKE ${pattern})
+      OR EXISTS (SELECT 1 FROM "OrderItem" i WHERE i."orderId" = o.id AND i."nameSnapshot" ILIKE ${pattern})
+    )` : Prisma.empty;
 
-    const orderSelect = {
-      id: true,
-      orderNumber: true,
-      status: true,
-      totalCents: true,
-      orderType: true,
-      paymentMethod: true,
-      customerName: true,
-      customerPhone: true,
-      customerEmail: true,
-      notes: true,
-      createdAt: true,
-      table: { select: { label: true } },
-      restaurant: { select: { name: true, location: true, contactPhone: true } },
-      items: {
-        select: {
-          id: true,
-          menuItemId: true,
-          nameSnapshot: true,
-          quantity: true,
-          servedQuantity: true,
-          cancelledQuantity: true,
-          priceCentsSnapshot: true,
-        },
-      },
-    } as const;
-    const [orders, total, groupedStatuses] = await Promise.all([
-      db.order.findMany({
-      // Legacy assistance tickets were stored as zero-value placeholder orders.
-      // Keep them out of the Orders tab; new assistance now uses ServiceRequest.
-      where,
-      select: dashboardView
-        ? {
-            id: true,
-            orderNumber: true,
-            status: true,
-            totalCents: true,
-            customerName: true,
-            customerPhone: true,
-            createdAt: true,
-            items: { select: { nameSnapshot: true, quantity: true } },
-            table: { select: { label: true } },
-          }
-        : orderSelect,
-      orderBy: { createdAt: "desc" },
-      ...(paginatedView ? { skip: (page - 1) * limit, take: limit } : { take: 200 }),
-      } as any),
-      paginatedView ? db.order.count({ where }) : Promise.resolve(0),
-      paginatedView ? getCachedOrderStatusCounts(restaurantId, includeDeliveryHistory) : Promise.resolve([]),
-    ]);
-
-    const responseBody = paginatedView
-      ? {
-          orders,
-          pagination: { page, limit, total, hasMore: page * limit < total },
-          statusCounts: Object.fromEntries(groupedStatuses.map((entry: any) => [entry.status, entry._count._all])),
-        }
-      : { orders };
+    // Page before joining items. Keep the unfiltered scan narrow and derive
+    // the total from the same snapshot as the visible orders and badges.
+    const [result] = await db.$queryRaw<Array<{
+      orders: unknown[]; statusCounts: Record<string, number>; searchCount: number | null;
+    }>>`
+      WITH base AS NOT MATERIALIZED (
+        SELECT * FROM "Order" WHERE "restaurantId" = ${restaurantId} AND "createdAt" >= ${createdAt.gte}
+          AND ("orderType" IS DISTINCT FROM 'DELIVERY' OR status IN ('COMPLETED','CANCELLED'))
+          AND left("idempotencyKey", 7) <> 'assist_'
+      ), counts AS (
+        SELECT status, count(*) AS n FROM base GROUP BY status
+      ), matches AS (
+        SELECT o.id, o."createdAt" FROM base o WHERE true ${statusFilter} ${searchFilter}
+      ), tickets AS (
+        SELECT id FROM matches ORDER BY "createdAt" DESC, id DESC LIMIT ${limit} OFFSET ${(page - 1) * limit}
+      )
+      SELECT coalesce((SELECT jsonb_object_agg(status,n) FROM counts),'{}') AS "statusCounts",
+        ${search ? Prisma.sql`(SELECT count(*)::int FROM matches)` : Prisma.sql`NULL::int`} AS "searchCount",
+        coalesce(jsonb_agg(jsonb_build_object(
+          'id',o.id,'orderNumber',o."orderNumber",'status',o.status,'totalCents',o."totalCents",
+          'orderType',o."orderType",'paymentMethod',o."paymentMethod",'customerName',o."customerName",
+          'customerPhone',o."customerPhone",'customerEmail',o."customerEmail",
+          'notes',o.notes,'createdAt',o."createdAt" AT TIME ZONE 'UTC',
+          'table',CASE WHEN t.id IS NOT NULL THEN jsonb_build_object('label',t.label) END,
+          'restaurant',jsonb_build_object('name',r.name,'location',r.location,'contactPhone',r."contactPhone"),
+          'items',coalesce((SELECT jsonb_agg(to_jsonb(i) - 'orderId') FROM "OrderItem" i WHERE i."orderId" = o.id),'[]')
+        ) ORDER BY o."createdAt" DESC, o.id DESC),'[]') AS orders
+      FROM tickets p JOIN "Order" o ON o.id = p.id AND o."restaurantId" = ${restaurantId}
+      JOIN "Restaurant" r ON r.id = o."restaurantId"
+      LEFT JOIN "Table" t ON t.id = o."tableId" AND t."restaurantId" = o."restaurantId"
+    `;
+    const { statusCounts, orders, searchCount } = result;
+    const total = searchCount ?? (requestedStatus === "new"
+      ? (statusCounts.NEW ?? 0) + (statusCounts.ACCEPTED ?? 0)
+      : statusFilter !== Prisma.empty ? statusCounts[requestedStatus.toUpperCase()] ?? 0
+      : Object.values(statusCounts).reduce((sum, value) => sum + value, 0));
+    const responseBody = {
+      orders, pagination: { page, limit, total, hasMore: page * limit < total }, statusCounts,
+    };
 
     return new Response(JSON.stringify(responseBody), {
       headers: {
         "Content-Type": "application/json",
+        "Server-Timing": `orders;dur=${Math.round(performance.now() - started)}`,
         "Cache-Control": "private, no-store",
       },
     });

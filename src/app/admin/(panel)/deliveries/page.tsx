@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { watchAdminChanges } from "@/lib/adminRefresh";
+import { fetchJsonCached } from "@/lib/cachedFetch";
+import { useRef, useCallback, useEffect, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Clock3, MapPin, PackageCheck, Phone, RefreshCw, Search, Truck, X } from "lucide-react";
 
 type DeliveryOrder = {
@@ -43,25 +45,23 @@ export default function DeliveriesPage() {
 
   useEffect(() => { const timer = window.setTimeout(() => { setSearch(query.trim()); setPage(1); }, 300); return () => window.clearTimeout(timer); }, [query]);
 
+  const sequence = useRef(0);
   const load = useCallback(async () => {
+    const request = ++sequence.current;
     try {
       const params = new URLSearchParams({ page: String(page), filter, view });
       if (search) params.set("q", search);
-      const response = await fetch(`/api/admin/deliveries?${params}`, { cache: "no-store" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load deliveries.");
+      const url = `/api/admin/deliveries?${params}`;
+      const data = await fetchJsonCached<{ orders: DeliveryOrder[]; total: number; totalPages: number }>(`admin:${url}`, url);
+      if (request !== sequence.current) return;
       setOrders(data.orders ?? []); setTotal(data.total ?? 0); setTotalPages(data.totalPages ?? 1); setError("");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not load deliveries."); }
-    finally { setLoading(false); }
+    } catch (reason) { if (request === sequence.current) setError(reason instanceof Error ? reason.message : "Could not load deliveries."); }
+    finally { if (request === sequence.current) setLoading(false); }
   }, [page, filter, view, search]);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    const refresh = () => { void load(); };
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, 15_000);
-    window.addEventListener("inforyse:restaurant-event", refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener("inforyse:restaurant-event", refresh); };
-  }, [load]);
+  useEffect(() => watchAdminChanges(load, ({ type, data }) =>
+    (data?.order?.orderType ?? data?.orderType) === "DELIVERY" ||
+    (type === "bill_updated" && !data?.tableId), 15_000, true), [load]);
 
   async function advance(order: DeliveryOrder, action: string) {
     setBusyId(order.id); setError("");

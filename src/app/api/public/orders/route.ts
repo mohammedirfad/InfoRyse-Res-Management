@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { Order, OrderItem } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { checkOrderRateLimit } from "@/lib/rateLimit";
@@ -28,7 +30,7 @@ const BodySchema = z.object({
  * Security layers (all must pass):
  * 1. Table must be OCCUPIED
  * 2. Restaurant must be open
- * 3. Per-table + per-IP rate limit (max 3 orders per 10 min per table)
+ * 3. Per-table + per-IP rate limit (max 20 orders per 10 min per table)
  * 4. Idempotency key deduplication
  * 5. Server-side price re-validation (never trust client prices)
  * 6. Transaction wrapping
@@ -58,26 +60,21 @@ export async function POST(req: Request) {
     // 1) Resolve restaurant + table from the QR token — never trust a
     //    restaurantId/tableId sent directly by the client.
     const tableLookupStartedAt = performance.now();
-    const table = await db.table.findFirst({
-      where: { qrToken: body.qrToken, deletedAt: null, restaurant: { slug: body.slug } },
-      select: {
-        id: true,
-        label: true,
-        status: true,
-        restaurant: {
-          select: {
-            id: true,
-            isActive: true,
-            openNow: true,
-            discountActive: true,
-            discountPercent: true,
-          },
-        },
-      },
-    });
+    const [table] = await db.$queryRaw<Array<{
+      id: string; label: string; status: string; restaurantId: string; duplicate: boolean;
+      isActive: boolean; openNow: boolean; discountActive: boolean; discountPercent: number | null;
+    }>>`
+      SELECT t.id, t.label, t.status::text, t."restaurantId", r."isActive", r."openNow",
+        r."discountActive", r."discountPercent", EXISTS (
+          SELECT 1 FROM "Order" o WHERE o."idempotencyKey" = ${body.idempotencyKey}
+            AND o."tableId" = t.id AND o."restaurantId" = r.id
+        ) AS duplicate
+      FROM "Table" t JOIN "Restaurant" r ON r.id = t."restaurantId"
+      WHERE t."qrToken" = ${body.qrToken} AND t."deletedAt" IS NULL AND r.slug = ${body.slug}
+    `;
     tableLookupMs = performance.now() - tableLookupStartedAt;
     if (!table) return Response.json({ error: "Invalid QR code" }, { status: 404 });
-    const restaurant = table.restaurant;
+    const restaurant = { ...table, id: table.restaurantId };
     if (!restaurant.isActive) {
       return Response.json({ error: "Restaurant unavailable" }, { status: 404 });
     }
@@ -106,12 +103,10 @@ export async function POST(req: Request) {
     //    existing order instead of creating a duplicate (covers double-taps
     //    and network retries).
     const validationStartedAt = performance.now();
-    const [existing, dbItems] = await Promise.all([
-      db.order.findFirst({ where: { idempotencyKey: body.idempotencyKey, restaurantId: restaurant.id, tableId: table.id }, include: { items: true } }),
-      db.menuItem.findMany({
-        where: { id: { in: body.items.map((item) => item.menuItemId) }, restaurantId: restaurant.id, deletedAt: null },
-      }),
-    ]);
+    const existing = table.duplicate ? await db.order.findFirst({
+      where: { idempotencyKey: body.idempotencyKey, restaurantId: restaurant.id, tableId: table.id },
+      include: { items: true },
+    }) : null;
     if (existing) {
       // A first request may have committed the order but lost its realtime
       // broadcast or its HTTP response. Re-broadcast on an idempotent retry so
@@ -129,6 +124,10 @@ export async function POST(req: Request) {
     // 6) Re-price every item from the DATABASE — never trust a price the
     //    client sends. Reject anything unavailable, deleted, or from a
     //    different restaurant than the one resolved above.
+    const dbItems = await db.menuItem.findMany({
+      where: { id: { in: body.items.map(line => line.menuItemId) }, restaurantId: restaurant.id, deletedAt: null },
+      select: { id: true, name: true, priceCents: true, isAvailable: true },
+    });
     const dbItemById = new Map(dbItems.map((i) => [i.id, i]));
 
     for (const line of body.items) {
@@ -149,65 +148,60 @@ export async function POST(req: Request) {
 
     // 7) The database sequence supplies orderNumber as part of the INSERT,
     // avoiding a separate round trip and remaining safe across Vercel instances.
-    let session: { order: any; tableSessionId: string };
+    let session: { order: Order & { items: OrderItem[] }; tableSessionId: string };
     try {
       const writeStartedAt = performance.now();
-      session = await db.$transaction(async (tx: any) => {
+      session = await db.$transaction(async (tx) => {
           // Only serialize first-session creation for this table. Other tables
           // keep accepting orders concurrently.
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${table.id}))::text AS "locked"`;
           // Find an open session for this table
           const tableSession = await getOrCreateCurrentTableSession(tx, table.id, restaurant.id);
 
-          // No open session → create one
-
-          const created = await tx.order.create({
-            data: {
-              restaurantId:   restaurant.id,
-              tableId:        table.id,
-              tableSessionId: tableSession.id,
-              customerName:   body.customerName ? capitalizeInitials(body.customerName) : undefined,
-              customerPhone:  body.customerPhone,
-              customerEmail:  (body as any).customerEmail,
-              notes:          body.notes,
-              orderType:      body.orderType ?? "DINE_IN",
-              paymentMethod:  body.paymentMethod ?? "PAY_AT_RESTAURANT",
-              status:         "NEW",
-              subtotalCents,
-              totalCents: restaurant.discountActive && (restaurant.discountPercent ?? 0) > 0
-                ? Math.max(0, subtotalCents - Math.round(subtotalCents * ((restaurant.discountPercent ?? 0) / 100)))
-                : subtotalCents,
-              idempotencyKey: body.idempotencyKey,
-              items: {
-                create: body.items.map((line) => {
-                  const dbItem = dbItemById.get(line.menuItemId)!;
-                  return {
-                    menuItemId:         dbItem.id,
-                    nameSnapshot:       dbItem.name,
-                    priceCentsSnapshot: dbItem.priceCents,
-                    quantity:           line.quantity,
-                  };
-                }),
-              },
-              statusHistory: { create: { status: "NEW" } },
-            },
-            include: { items: true },
+          // One database round trip for the ticket, all lines, history and
+          // occupancy update. Keep the table lock in a separate statement so
+          // sessions committed while waiting for the lock are visible.
+          const lines = body.items.map(line => {
+            const item = dbItemById.get(line.menuItemId)!;
+            return { id: randomUUID(), menuItemId: item.id, nameSnapshot: item.name,
+              priceCentsSnapshot: item.priceCents, quantity: line.quantity };
           });
-
-          if (table.status !== "OCCUPIED") {
-            await tx.table.update({
-              where: { id: table.id },
-              data:  { status: "OCCUPIED" },
-            });
-          }
-
+          const totalCents = restaurant.discountActive && (restaurant.discountPercent ?? 0) > 0
+            ? Math.max(0, subtotalCents - Math.round(subtotalCents * ((restaurant.discountPercent ?? 0) / 100)))
+            : subtotalCents;
+          const [created] = await tx.$queryRaw<Array<Order & { items: OrderItem[] }>>`
+            WITH ticket AS (
+              INSERT INTO "Order" (id, "restaurantId", "tableId", "tableSessionId",
+                "customerName", "customerPhone", "customerEmail", notes, "orderType", "paymentMethod",
+                status, "subtotalCents", "totalCents", "idempotencyKey")
+              VALUES (${randomUUID()}, ${restaurant.id}, ${table.id}, ${tableSession.id},
+                ${body.customerName ? capitalizeInitials(body.customerName) : null},
+                ${body.customerPhone ?? null}, ${body.customerEmail ?? null}, ${body.notes ?? null},
+                ${body.orderType ?? "DINE_IN"}, ${body.paymentMethod ?? "PAY_AT_RESTAURANT"},
+                'NEW', ${subtotalCents}, ${totalCents}, ${body.idempotencyKey})
+              RETURNING *
+            ), lines AS (
+              INSERT INTO "OrderItem" (id, "orderId", "menuItemId", "nameSnapshot", "priceCentsSnapshot", quantity)
+              SELECT l.id, t.id, l."menuItemId", l."nameSnapshot", l."priceCentsSnapshot", l.quantity
+              FROM ticket t CROSS JOIN jsonb_to_recordset(${JSON.stringify(lines)}::jsonb)
+                AS l(id text, "menuItemId" text, "nameSnapshot" text, "priceCentsSnapshot" int, quantity int)
+              RETURNING *
+            ), history AS (
+              INSERT INTO "OrderStatusHistory" (id, "orderId", status)
+              SELECT ${randomUUID()}, id, 'NEW' FROM ticket
+            ), occupied AS (
+              UPDATE "Table" SET status = 'OCCUPIED' WHERE id = ${table.id}
+                AND "restaurantId" = ${restaurant.id} AND status = 'AVAILABLE'
+            )
+            SELECT ticket.*, (SELECT jsonb_agg(lines) FROM lines) AS items FROM ticket
+          `;
           return { order: created, tableSessionId: tableSession.id };
       });
       writeTransactionMs = performance.now() - writeStartedAt;
     } catch (err: any) {
       // Concurrent retries with the same idempotency key can race past the
       // initial lookup. Return the already-created order instead of a 500.
-      if (err?.code === "P2002") {
+      if (err?.code === "P2002" || (err?.code === "P2010" && err.meta?.code === "23505")) {
         const duplicate = await db.order.findFirst({ where: { idempotencyKey: body.idempotencyKey, restaurantId: restaurant.id, tableId: table.id }, include: { items: true } });
         if (duplicate) {
           await emitOrderEvent({
@@ -243,6 +237,7 @@ export async function POST(req: Request) {
       { status: 201, headers: { "Server-Timing": serverTiming } }
     );
   } catch (err) {
+    if (err instanceof z.ZodError) return Response.json({ error: "Check the table code, contact details and selected items." }, { status: 400 });
     const unavailable = databaseUnavailableResponse(err, "order-create");
     if (unavailable) return unavailable;
     console.error("[order:create]", err);

@@ -5,7 +5,7 @@ import Image from "next/image";
 import { LayoutGrid, List, Plus, Search, X, Pencil, Trash2, Star, Flame, ChefHat, Sparkles } from "lucide-react";
 import { formatRupees } from "@/lib/utils";
 import ImageUpload from "@/components/ImageUpload";
-import { fetchJsonCached, invalidateCache, peekCache, writeCache } from "@/lib/cachedFetch";
+import { fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
 
 type Category = { id: string; name: string };
 type MenuItem = {
@@ -40,7 +40,7 @@ function catEmoji(name: string) {
 
 export default function MenuManagementPage() {
   const [items, setItems]               = useState<MenuItem[]>([]);
-  const [categories, setCategories]     = useState<Category[]>(() => (peekCache<{ categories?: Category[] }>("admin:/api/admin/categories")?.categories ?? []));
+  const [categories, setCategories]     = useState<Category[]>([]);
   const [loading, setLoading]           = useState(true);
   const [loadError, setLoadError]       = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<string>("all");
@@ -85,7 +85,6 @@ export default function MenuManagementPage() {
       if (itemsPayload.items) {
         const itemsData = itemsPayload.items ?? [];
         setItems(itemsData);
-        writeCache(`admin:${pageUrl(1)}`, itemsPayload);
         setHasMore(itemsPayload.pagination?.hasMore ?? false);
         setTotalCount(itemsPayload.pagination?.total ?? itemsData.length);
         pageRef.current = 1;
@@ -95,7 +94,6 @@ export default function MenuManagementPage() {
       if (categoriesPayload.categories) {
         const catsData = categoriesPayload.categories ?? [];
         setCategories(catsData);
-        writeCache("admin:/api/admin/categories", categoriesPayload);
         const firstCategoryId = catsData[0]?.id;
         if (firstCategoryId) setForm((f) => (f.categoryId ? f : { ...f, categoryId: firstCategoryId }));
       } else {
@@ -106,13 +104,14 @@ export default function MenuManagementPage() {
       console.error(e);
       setLoadError(e instanceof Error ? e.message : "Menu data could not be loaded. Please try again.");
     } finally {
-      setLoading(false);
+      if (requestVersion === queryVersionRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     const cachedCats = peekCache<{ categories?: Category[] }>("admin:/api/admin/categories");
     if (cachedCats?.categories) {
+      setCategories(cachedCats.categories);
       const firstCategoryId = cachedCats.categories[0]?.id;
       if (firstCategoryId) setForm((f) => (f.categoryId ? f : { ...f, categoryId: firstCategoryId }));
     }
@@ -120,9 +119,12 @@ export default function MenuManagementPage() {
 
   useEffect(() => {
     setLoading(true);
-    setItems([]);
+    const cached = peekCache<{ items: MenuItem[]; pagination?: { total: number; hasMore: boolean } }>(`admin:${pageUrl(1)}`);
+    setItems(cached?.items ?? []);
+    setHasMore(cached?.pagination?.hasMore ?? false);
+    setTotalCount(cached?.pagination?.total ?? 0);
     const timer = setTimeout(() => { void load(); }, search.trim() ? 250 : 0);
-    return () => clearTimeout(timer);
+    return () => { queryVersionRef.current++; clearTimeout(timer); };
     // Query inputs intentionally define the server-side menu result set.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFilter, search]);

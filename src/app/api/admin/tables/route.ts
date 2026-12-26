@@ -7,99 +7,59 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const { restaurantId } = await requireFastRestaurantUser();
-    const now = new Date();
-    const tables = await db.table.findMany({
-      where: { restaurantId, deletedAt: null },
-      orderBy: { label: "asc" },
-      select: {
-        id: true,
-        label: true,
-        section: true,
-        capacity: true,
-        status: true,
-        qrToken: true,
-        restaurant: { select: { slug: true, contactPhone: true } },
-        sessions: {
-          where: { status: "OPEN" },
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          select: { id: true },
-        },
-        reservations: {
-          where: { status: { in: ["BOOKED", "SEATED"] }, endsAt: { gt: now } },
-          orderBy: { startsAt: "asc" },
-          take: 1,
-          select: { id: true, customerName: true, customerPhone: true, guestCount: true, startsAt: true, endsAt: true, status: true },
-        },
-      },
-    });
-
-    const sessionIds = tables.flatMap((table) => table.sessions.map((session) => session.id));
-    const tableIds = tables.map((table) => table.id);
-    const [sessionStatusTotals, billRequestsByTable] = await Promise.all([
-      sessionIds.length
-        ? db.order.groupBy({
-            by: ["tableSessionId", "status"],
-            where: {
-              tableSessionId: { in: sessionIds },
-              status: { notIn: ["CANCELLED", "COMPLETED"] },
-              NOT: { idempotencyKey: { startsWith: "assist_" } },
-            },
-            _count: { _all: true },
-            _sum: { subtotalCents: true },
-          })
-        : Promise.resolve([]),
-      tableIds.length
-        ? db.serviceRequest.groupBy({
-            by: ["tableId"],
-            where: { restaurantId, tableId: { in: tableIds }, status: { in: ["PENDING", "IN_PROGRESS"] }, requests: { has: "pay_bill" } },
-            _count: { _all: true },
-          })
-        : Promise.resolve([]),
-    ]);
-    const totalsBySession = new Map<string, { activeOrderCount: number; newOrderCount: number; activeSubtotalCents: number }>();
-    for (const entry of sessionStatusTotals) {
-      if (!entry.tableSessionId) continue;
-      const totals = totalsBySession.get(entry.tableSessionId) ?? { activeOrderCount: 0, newOrderCount: 0, activeSubtotalCents: 0 };
-      totals.activeOrderCount += entry._count._all;
-      totals.activeSubtotalCents += entry._sum.subtotalCents ?? 0;
-      if (entry.status === "NEW") totals.newOrderCount += entry._count._all;
-      totalsBySession.set(entry.tableSessionId, totals);
-    }
-    const billRequestCounts = new Map(billRequestsByTable.map((entry) => [entry.tableId, entry._count._all]));
-
-    const mapped = tables.map((t) => {
-      const activeSession = t.sessions?.[0] || null;
-      const totals = activeSession ? totalsBySession.get(activeSession.id) : null;
-      const activeOrderCount = totals?.activeOrderCount ?? 0;
-      const hasActiveOrders = activeOrderCount > 0;
-      const reservation = t.reservations[0] ?? null;
-      const reservationIsActive = Boolean(reservation && reservation.startsAt <= now && reservation.endsAt > now);
-
-      return {
-        id: t.id,
-        label: t.label,
-        section: t.section,
-        capacity: t.capacity,
-        // A future booking is shown in the detail panel, but must not make the table
-        // look reserved for the current service period.
-        status: hasActiveOrders || reservation?.status === "SEATED" ? "OCCUPIED" : reservationIsActive ? "RESERVED" : t.status,
-        reservation: reservation ? { id: reservation.id, customerName: reservation.customerName, customerPhone: reservation.customerPhone, guestCount: reservation.guestCount, startsAt: reservation.startsAt, endsAt: reservation.endsAt } : null,
-        qrToken: t.qrToken,
-        menuUrl: buildCustomerMenuUrl(t.restaurant.slug, t.qrToken),
-        restaurantPhone: t.restaurant.contactPhone,
-        hasActiveSession: Boolean(activeSession),
-        activeOrderCount,
-        newOrderCount: totals?.newOrderCount ?? 0,
-        pendingBillRequestCount: billRequestCounts.get(t.id) ?? 0,
-        activeSubtotalCents: totals?.activeSubtotalCents ?? 0,
-      };
-    });
+    const started = performance.now();
+    // Pick one open session and one upcoming/current booking per table first.
+    // Aggregate independently so joining requests cannot multiply order totals.
+    const rows = await db.$queryRaw<Array<{
+      id: string; label: string; section: string | null; capacity: number | null;
+      status: string; qrToken: string; slug: string; restaurantPhone: string | null;
+      hasActiveSession: boolean; activeOrderCount: number; newOrderCount: number;
+      activeSubtotalCents: number; pendingBillRequestCount: number;
+      reservationId: string | null; customerName: string; customerPhone: string;
+      guestCount: number; startsAt: Date; endsAt: Date;
+    }>>`
+      WITH requests AS (
+        SELECT "tableId", count(*)::int AS pending FROM "ServiceRequest"
+        WHERE "restaurantId" = ${restaurantId} AND status IN ('PENDING','IN_PROGRESS')
+          AND 'pay_bill' = ANY(requests) GROUP BY "tableId"
+      )
+      SELECT t.id, t.label, t.section, t.capacity, t."qrToken", r.slug,
+        r."contactPhone" AS "restaurantPhone", s.id IS NOT NULL AS "hasActiveSession",
+        a.active AS "activeOrderCount", a.fresh AS "newOrderCount", a.subtotal AS "activeSubtotalCents",
+        coalesce(q.pending, 0) AS "pendingBillRequestCount",
+        b.id AS "reservationId", b."customerName", b."customerPhone", b."guestCount", b."startsAt", b."endsAt",
+        CASE WHEN a.active > 0 OR b.status = 'SEATED' THEN 'OCCUPIED'
+             WHEN b."startsAt" <= (now() AT TIME ZONE 'UTC') THEN 'RESERVED' ELSE t.status::text END AS status
+      FROM "Table" t JOIN "Restaurant" r ON r.id = t."restaurantId"
+      LEFT JOIN requests q ON q."tableId" = t.id
+      LEFT JOIN LATERAL (
+        SELECT id FROM "TableSession" WHERE "restaurantId" = t."restaurantId" AND "tableId" = t.id
+          AND status = 'OPEN' ORDER BY "createdAt" DESC, id DESC LIMIT 1
+      ) s ON true
+      LEFT JOIN LATERAL (
+        SELECT * FROM "TableReservation" WHERE "restaurantId" = t."restaurantId" AND "tableId" = t.id
+          AND status IN ('BOOKED','SEATED') AND "endsAt" > (now() AT TIME ZONE 'UTC')
+        ORDER BY "startsAt", id LIMIT 1
+      ) b ON true
+      CROSS JOIN LATERAL (
+        SELECT count(*)::int AS active, (count(*) FILTER (WHERE status = 'NEW'))::int AS fresh,
+          coalesce(sum("subtotalCents"), 0)::float8 AS subtotal
+        FROM "Order" WHERE "tableSessionId" = s.id AND "restaurantId" = t."restaurantId"
+          AND status NOT IN ('CANCELLED','COMPLETED') AND left("idempotencyKey", 7) <> 'assist_'
+      ) a
+      WHERE t."restaurantId" = ${restaurantId} AND t."deletedAt" IS NULL ORDER BY t.label
+    `;
+    const mapped = rows.map(({ slug, reservationId, customerName, customerPhone, guestCount, startsAt, endsAt, ...table }) => ({
+      ...table,
+      menuUrl: buildCustomerMenuUrl(slug, table.qrToken),
+      reservation: reservationId ? { id: reservationId, customerName, customerPhone, guestCount, startsAt, endsAt } : null,
+    }));
 
     return new Response(JSON.stringify({ tables: mapped }), {
       headers: {
         "Content-Type": "application/json",
-        "Cache-Control": "private, max-age=2, stale-while-revalidate=8",
+        "Cache-Control": "private, no-store",
+        "Server-Timing": `tables;dur=${Math.round(performance.now() - started)}`,
       },
     });
   } catch (err) {

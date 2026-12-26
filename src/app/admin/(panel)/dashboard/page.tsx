@@ -7,19 +7,15 @@ import {
   ShoppingBag, TrendingUp, Clock, CheckCircle, Plus, LayoutGrid, QrCode, BarChart2, ArrowRight
 } from "lucide-react";
 import { formatRupees } from "@/lib/utils";
-import { cachedJson } from "@/lib/cachedFetch";
+import { peekCache, fetchJsonCached } from "@/lib/cachedFetch";
+import type { DashboardData } from "@/lib/adminDashboard";
+import { watchAdminChanges } from "@/lib/adminRefresh";
 import { useAdminPanelContext } from "@/components/AdminPanelContext";
 
 const DashboardCharts = dynamic(() => import("@/components/AdminDashboardCharts"), {
   ssr: false,
   loading: () => <div className="h-56 rounded-2xl bg-slate-100 animate-pulse" />,
 });
-
-type Order = {
-  id: string; status: string; totalCents: number; orderNumber: number;
-  createdAt: string; table?: { label: string } | null; customerName?: string | null;
-  items: { nameSnapshot: string; quantity: number }[];
-};
 
 const STATUS_COLORS: Record<string, string> = {
   NEW: "#EF4444", ACCEPTED: "#F59E0B", PREPARING: "#3B82F6",
@@ -35,108 +31,58 @@ const QUICK_ACTIONS = [
   { href: "/admin/analytics", label: "View Reports",  icon: BarChart2,   color: "bg-indigo-50 text-indigo-700 border-indigo-200", ownerOnly: true },
 ];
 
-const DASHBOARD_CACHE_KEY = "inforyse_admin_dashboard_v1";
-const DASHBOARD_ORDERS_URL = "/api/admin/orders?view=dashboard";
-
-type DashboardSnapshot = { orders: Order[]; restaurantName: string; userRole: string };
-
-function readSnapshot(restaurantId: string | null): DashboardSnapshot | null {
-  if (!restaurantId) return null;
-  try {
-    const cached = sessionStorage.getItem(`${DASHBOARD_CACHE_KEY}:${restaurantId}`);
-    if (!cached) return null;
-    const snapshot = JSON.parse(cached);
-    return {
-      orders: Array.isArray(snapshot.orders) ? snapshot.orders : [],
-      restaurantName: typeof snapshot.restaurantName === "string" ? snapshot.restaurantName : "Your Restaurant",
-      userRole: typeof snapshot.userRole === "string" ? snapshot.userRole : "OWNER",
-    };
-  } catch {
-    return null;
-  }
-}
-
-function buildHourlySales(orders: Order[]) {
-  const map: Record<number, number> = {};
-  for (let h = 8; h <= 22; h++) map[h] = 0;
-  orders.forEach((o) => {
-    const h = new Date(o.createdAt).getHours();
-    if (h >= 8 && h <= 22) map[h] = (map[h] ?? 0) + o.totalCents;
-  });
-  return Object.entries(map).map(([h, v]) => ({
-    time: `${h}:00`,
-    sales: Math.round(v / 100),
-  }));
-}
+const url = "/api/admin/orders?view=dashboard";
+const key = "admin:dashboard-v2";
 
 export default function DashboardPage() {
-  const panel = useAdminPanelContext();
-  const [orders, setOrders] = useState<Order[]>(() => readSnapshot(panel.restaurantId)?.orders ?? []);
-  const [restaurantName, setRestaurantName] = useState(panel.restaurantName);
-  const [userRole, setUserRole] = useState(panel.userRole);
-
-  // Paint from the previous snapshot instantly, refresh in the background.
+  const { restaurantId, restaurantName, userRole } = useAdminPanelContext();
+  const [snapshot, setSnapshot] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    const snapshot = readSnapshot(panel.restaurantId);
-    setOrders(snapshot?.orders ?? []);
-    setRestaurantName(panel.restaurantName);
-    setUserRole(panel.userRole);
-    const applyOrders = (ordersData: { orders?: Order[] }) => {
-      if (cancelled) return;
-      const nextOrders = ordersData.orders ?? [];
-      const nextName = panel.restaurantName;
-      const nextRole = panel.userRole;
-      setOrders(nextOrders);
-      setRestaurantName(nextName);
-      setUserRole(nextRole);
+    const cached = peekCache<DashboardData>(key, 5 * 60_000);
+    if (cached && cached.restaurantId === restaurantId) setSnapshot(cached);
+    async function refresh() {
       try {
-        if (panel.restaurantId) sessionStorage.setItem(`${DASHBOARD_CACHE_KEY}:${panel.restaurantId}`, JSON.stringify({ orders: nextOrders, restaurantName: nextName, userRole: nextRole }));
-      } catch { /* storage can be disabled or full */ }
-    };
+        const data = await fetchJsonCached<DashboardData>(key, url);
+        if (cancelled) return;
+        if (data.restaurantId !== restaurantId) {
+          setSnapshot(null);
+          throw new Error("Restaurant session changed");
+        }
+        setSnapshot(data);
+        setFailed(false);
+      } catch {
+        if (!cancelled) setFailed(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    const stop = watchAdminChanges(refresh, ({ type }) =>
+      ["order_created", "order_updated", "bill_updated"].includes(type), 60_000, true);
+    return () => { cancelled = true; stop(); };
+  }, [restaurantId]);
 
-    cachedJson<{ orders?: Order[] }>("admin:" + DASHBOARD_ORDERS_URL, DASHBOARD_ORDERS_URL, {
-      ttlMs: 20_000,
-      onUpdate: (data) => applyOrders(data as { orders?: Order[] }),
-    })
-      .then((ordersData) => {
-        applyOrders(ordersData.data);
-      })
-      .catch((error) => console.error("Dashboard refresh failed:", error))
-      .finally(() => { if (!cancelled) setLoading(false); });
-
-    return () => { cancelled = true; };
-  }, [panel.restaurantId, panel.restaurantName, panel.userRole]);
-
-  const today = orders.filter(
-    (o) => new Date(o.createdAt).toDateString() === new Date().toDateString()
-  );
-
-  const pending   = today.filter((o) => ["NEW", "ACCEPTED"].includes(o.status));
-  const preparing = today.filter((o) => o.status === "PREPARING");
-  const completed = today.filter((o) => o.status === "COMPLETED");
-  const salesCents = today.reduce((s, o) => s + o.totalCents, 0);
-  const yesterday = orders.filter((o) => { const d = new Date(o.createdAt); const now = new Date(); const prior = new Date(now); prior.setDate(now.getDate() - 1); return d.toDateString() === prior.toDateString(); });
-  const yesterdaySales = yesterday.reduce((sum, o) => sum + o.totalCents, 0);
+  const now = new Date();
+  const local = new Date(now.getTime() + 330 * 60000);
+  const data = snapshot?.restaurantId === restaurantId && snapshot.day === local.toISOString().slice(0, 10) ? snapshot : null;
+  const orders = data?.orders ?? [];
+  const topDishes = data?.topDishes ?? [];
+  const counts = data?.statusCounts ?? {};
+  const todayCount = Object.values(counts).reduce((a, b) => a + b, 0);
+  const pending = (counts.NEW ?? 0) + (counts.ACCEPTED ?? 0);
+  const salesCents = Object.values(data?.hourlySales ?? {}).reduce((a, b) => a + b, 0);
   const changeText = (current: number, previous: number) => previous === 0 ? (current ? "New activity" : "No change") : `${current >= previous ? "+" : ""}${Math.round((current - previous) / previous * 100)}% vs yesterday`;
-
-  const statusDistribution = Object.entries(
-    today.reduce((acc, o) => { acc[o.status] = (acc[o.status] ?? 0) + 1; return acc; }, {} as Record<string, number>)
-  ).map(([name, value]) => ({ name, value, color: STATUS_COLORS[name] ?? "#9CA3AF" }));
-
-  const hourlyData = buildHourlySales(today);
-
-  // Top selling dishes
-  const itemCounts: Record<string, number> = {};
-  orders.forEach((o) => o.items.forEach((i) => {
-    itemCounts[i.nameSnapshot] = (itemCounts[i.nameSnapshot] ?? 0) + i.quantity;
+  const statusDistribution = Object.entries(counts).map(([name, value]) => ({
+    name, value, color: STATUS_COLORS[name] ?? "#9CA3AF",
   }));
-  const topDishes = Object.entries(itemCounts).sort((a, b) => b[1] - a[1]).slice(0, 4);
-
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? "Good Morning" : hour < 18 ? "Good Afternoon" : "Good Evening";
+  const hourlyData = Array.from({ length: 24 }, (_, h) => ({
+    time: `${h}:00`, sales: (data?.hourlySales[h] ?? 0) / 100,
+  }));
+  const hour = local.getUTCHours();
+  const greeting = !snapshot ? "Welcome" : hour < 12 ? "Good Morning" : hour < 18 ? "Good Afternoon" : "Good Evening";
 
   return (
     <div className="p-6 space-y-6">
@@ -146,10 +92,10 @@ export default function DashboardPage() {
         <div className="absolute top-3 right-20 h-16 w-16 rounded-full bg-[#D4A94C]/10" />
         <div className="relative">
           <div className="mb-1 flex items-center gap-2 text-xs text-white/65" aria-live="polite">
-            <span className={`h-2 w-2 rounded-full ${loading ? "bg-amber-300 animate-pulse" : "bg-emerald-300"}`} />
-            {loading ? "Refreshing dashboard" : "Dashboard up to date"}
+            <span className={`h-2 w-2 rounded-full ${loading || failed || !data ? "bg-amber-300 animate-pulse" : "bg-emerald-300"}`} />
+            {failed ? "Refresh failed · retrying automatically" : loading || !data ? "Refreshing dashboard" : "Dashboard up to date"}
           </div>
-          <p className="text-white/60 text-sm">Tuesday · {new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p>
+          <p className="text-white/60 text-sm">{snapshot && now.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "short", year: "numeric" })}</p>
           <h1 className="text-2xl font-display mt-0.5">{greeting}! 👋</h1>
           <p className="text-white/70 text-sm mt-1">Here's what's happening at {restaurantName} today.</p>
         </div>
@@ -158,10 +104,10 @@ export default function DashboardPage() {
       {/* KPI Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
         {[
-          { label: "Total Orders", value: today.length, icon: ShoppingBag, color: "text-[#132A1E]", bg: "bg-[#132A1E]/10", change: changeText(today.length, yesterday.length) },
-          { label: "Total Sales", value: formatRupees(salesCents), icon: TrendingUp, color: "text-amber-600", bg: "bg-amber-50", change: `${changeText(salesCents, yesterdaySales)} · today` },
-          { label: "Pending Orders", value: pending.length, icon: Clock, color: "text-orange-600", bg: "bg-orange-50", change: `${pending.length} awaiting` },
-          { label: "Completed", value: completed.length, icon: CheckCircle, color: "text-green-600", bg: "bg-green-50", change: `${preparing.length} preparing` },
+          { label: "Total Orders", value: todayCount, icon: ShoppingBag, color: "text-[#132A1E]", bg: "bg-[#132A1E]/10", change: changeText(todayCount, data?.yesterdayCount ?? 0) },
+          { label: "Total Sales", value: formatRupees(salesCents), icon: TrendingUp, color: "text-amber-600", bg: "bg-amber-50", change: `${changeText(salesCents, data?.yesterdaySales ?? 0)} · today` },
+          { label: "Pending Orders", value: pending, icon: Clock, color: "text-orange-600", bg: "bg-orange-50", change: `${pending} awaiting` },
+          { label: "Completed", value: counts.COMPLETED ?? 0, icon: CheckCircle, color: "text-green-600", bg: "bg-green-50", change: `${counts.PREPARING ?? 0} preparing` },
         ].map((c) => (
           <div key={c.label} className="card p-4 hover:shadow-md transition-shadow">
             <div className="flex items-center justify-between mb-3">
@@ -169,9 +115,9 @@ export default function DashboardPage() {
                 <c.icon className={`h-5 w-5 ${c.color}`} />
               </div>
             </div>
-            <p className="text-2xl font-bold text-gray-900">{c.value}</p>
+            <p className="text-2xl font-bold text-gray-900">{data ? c.value : "—"}</p>
             <p className="text-xs text-gray-500 mt-0.5">{c.label}</p>
-            <p className="text-xs text-green-600 mt-1">{c.change}</p>
+            <p className="text-xs text-green-600 mt-1">{data ? c.change : ""}</p>
           </div>
         ))}
       </div>
@@ -194,7 +140,7 @@ export default function DashboardPage() {
                 <div>
                   <p className="font-medium text-sm text-gray-900">#{o.orderNumber}</p>
                   <p className="text-xs text-gray-400">
-                    {o.table ? `Table ${o.table.label}` : "Takeaway"}
+                    {o.orderType === "DELIVERY" ? "Home delivery" : o.table ? `Table ${o.table.label}` : "Takeaway"}
                     {o.customerName ? ` · ${o.customerName}` : ""}
                   </p>
                 </div>
@@ -207,7 +153,7 @@ export default function DashboardPage() {
             {orders.length === 0 && (
               <div className="px-5 py-10 text-center text-gray-300">
                 <ShoppingBag className="h-8 w-8 mx-auto mb-2" />
-                <p className="text-sm">No orders yet</p>
+                <p className="text-sm">{data ? "No orders yet" : failed ? "Could not refresh orders" : "Loading orders…"}</p>
               </div>
             )}
           </div>
@@ -228,7 +174,7 @@ export default function DashboardPage() {
                     <span className={`text-xs font-bold w-5 ${i === 0 ? "text-[#D4A94C]" : "text-gray-400"}`}>#{i + 1}</span>
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium text-gray-900 truncate">{name}</p>
-                      <p className="text-xs text-gray-400">{count} orders</p>
+                      <p className="text-xs text-gray-400">{count} sold</p>
                     </div>
                   </div>
                 ))}

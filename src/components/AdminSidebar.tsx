@@ -7,6 +7,7 @@ import {
   LayoutDashboard, ShoppingBag, UtensilsCrossed, LayoutGrid, QrCode, Truck, CalendarDays,
   Tag, Users, BarChart2, User, Settings, ChefHat, Bell, Menu, X, Receipt, History, HeadphonesIcon
 } from "lucide-react";
+import { prefetchAdminRoute } from "@/lib/adminPrefetch";
 import LogoutButton from "./LogoutButton";
 import { invalidateCache } from "@/lib/cachedFetch";
 
@@ -31,7 +32,7 @@ const NAV = [
 ];
 
 interface Props {
-  restaurant: { name: string; openNow: boolean; slug: string } | null;
+  restaurant: { id: string; name: string; openNow: boolean; slug: string } | null;
   userRole?: string;
 }
 
@@ -41,6 +42,17 @@ export default function AdminSidebar({ restaurant, userRole = "OWNER" }: Props) 
   const [open, setOpen] = useState(false);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
   const [notificationCounts, setNotificationCounts] = useState({ newTableOrders: 0, awaitingDeliveries: 0, pendingBillRequests: 0 });
+
+  useEffect(() => {
+    const startNavigation = (event: MouseEvent) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element ? event.target.closest("a") : null;
+      if (!link || link.target || link.origin !== location.origin || link.pathname === pathname) return;
+      prefetchAdminRoute(link.pathname);
+    };
+    document.addEventListener("click", startNavigation, true);
+    return () => document.removeEventListener("click", startNavigation, true);
+  }, [pathname]);
 
   // Close sidebar when route changes on mobile
   useEffect(() => { setOpen(false); setPendingHref(null); }, [pathname]);
@@ -56,7 +68,7 @@ export default function AdminSidebar({ restaurant, userRole = "OWNER" }: Props) 
     const refreshCounts = async () => {
       if (disposed || document.visibilityState === "hidden") return;
       try {
-        const response = await fetch("/api/admin/notification-summary", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+        const response = await fetch("/api/admin/notification-summary", { headers: { "X-Admin-Restaurant": restaurant?.id ?? "" }, cache: "no-store", signal: AbortSignal.timeout(8000) });
         if (!response.ok) return;
         const counts = await response.json();
         if (!disposed) setNotificationCounts({

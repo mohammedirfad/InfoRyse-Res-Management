@@ -7,21 +7,17 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const { restaurantId } = await requireFastRestaurantUser();
-    const [latestOrder, latestServiceRequest, latestBill] = await Promise.all([
-      db.order.findFirst({ where: { restaurantId }, orderBy: { updatedAt: "desc" }, select: { updatedAt: true } }),
-      db.serviceRequest.findFirst({ where: { restaurantId }, orderBy: { updatedAt: "desc" }, select: { updatedAt: true } }),
-      db.bill.findFirst({
-        where: { restaurantId },
-        orderBy: { createdAt: "desc" },
-        select: { id: true, createdAt: true, paymentStatus: true, paidAt: true, totalCents: true, shareToken: true },
-      }),
-    ]);
+    const [snapshot] = await db.$queryRaw<{ version: string }[]>`
+      SELECT concat_ws(':',
+        coalesce((SELECT max("updatedAt") FROM "Order" WHERE "restaurantId" = ${restaurantId})::text, '-'),
+        coalesce((SELECT max("updatedAt") FROM "ServiceRequest" WHERE "restaurantId" = ${restaurantId})::text, '-'),
+        coalesce((SELECT concat_ws('/',id,"createdAt","paymentStatus","paidAt","totalCents","shareToken" IS NOT NULL)
+          FROM "Bill" WHERE "restaurantId" = ${restaurantId} ORDER BY "createdAt" DESC LIMIT 1), '-'),
+        coalesce((SELECT max("paidAt") FROM "Bill" WHERE "restaurantId" = ${restaurantId} AND "paymentStatus" = 'PAID')::text, '-')
+      ) AS version
+    `;
     return Response.json(
-      { version: [
-        latestOrder?.updatedAt.toISOString() ?? "-",
-        latestServiceRequest?.updatedAt.toISOString() ?? "-",
-        latestBill ? [latestBill.id, latestBill.createdAt.toISOString(), latestBill.paymentStatus, latestBill.paidAt?.toISOString() ?? "-", latestBill.totalCents, Boolean(latestBill.shareToken)].join("/") : "-",
-      ].join(":") },
+      snapshot,
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (error) {

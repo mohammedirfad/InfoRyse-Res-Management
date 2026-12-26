@@ -24,7 +24,9 @@ import {
   FileText,
 } from "lucide-react";
 import { formatRupees, formatTime, formatDate } from "@/lib/utils";
-import { cachedJson, invalidateCache } from "@/lib/cachedFetch";
+import { watchAdminChanges } from "@/lib/adminRefresh";
+import { useAdminPanelContext } from "@/components/AdminPanelContext";
+import { fetchJsonCached, peekCache, invalidateCache } from "@/lib/cachedFetch";
 import QRCode from "qrcode";
 import { capitalizeInitials } from "@/lib/nameFormat";
 import { installAdaptivePrintStyles } from "@/lib/adaptivePrint";
@@ -128,7 +130,10 @@ export default function BillPage() {
   const [sessionTableId, setSessionTableId] = useState<string | null>(null);
   const [packingSaving, setPackingSaving] = useState(false);
   const [packingError, setPackingError] = useState("");
-  const [restaurantName, setRestaurantName] = useState("");
+  const { restaurantName, restaurantId } = useAdminPanelContext();
+  const savedPacking = useRef<{ sessionId: string; cents: number } | null>(null);
+  const packingRequest = useRef<{ sessionId: string; cents: number; promise: Promise<boolean> } | null>(null);
+  const [readError, setReadError] = useState("");
   const [taxName, setTaxName]               = useState("GST");
   const [taxPercent, setTaxPercent]         = useState(5);
   const [loading, setLoading]               = useState(false);
@@ -161,6 +166,10 @@ export default function BillPage() {
 
   const selectedTableRef = useRef<Table | null>(null);
   selectedTableRef.current = selectedTable;
+  const busyRef = useRef(false);
+  busyRef.current = isSubmittingBill || settlingPayment || packingSaving;
+  const billSignature = session && JSON.stringify([session.id, session.aggregatedItems, session.totalCents, session.taxCents, session.packingCents]);
+  useEffect(() => { setDigitalBillUrl(""); }, [billSignature]);
   const billLoadSequenceRef = useRef(0);
   const tablesRef = useRef<Table[]>([]);
   tablesRef.current = tables;
@@ -169,53 +178,11 @@ export default function BillPage() {
     requestedTableIdRef.current = new URLSearchParams(window.location.search).get("tableId");
   }
 
-  // Fetch tables and restaurant config
-  const fetchTablesAndRestaurant = useCallback(async (isInitial = false) => {
-    try {
-      setIsRefreshing(true);
-      const [tablesData, meData] = await Promise.all([
-        cachedJson<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables", {
-          onUpdate: (updated) => setTables((updated as { tables?: Table[] }).tables ?? []),
-        }),
-        cachedJson<{ restaurant?: { name?: string; taxName?: string; taxPercent?: number } }>("admin:/api/admin/me", "/api/admin/me", {
-          onUpdate: (updated) => {
-            const restaurant = (updated as { restaurant?: { name?: string; taxName?: string; taxPercent?: number } }).restaurant;
-            if (!restaurant) return;
-            setRestaurantName(restaurant.name ?? "");
-            setTaxName(restaurant.taxName ?? "GST");
-            setTaxPercent(restaurant.taxPercent ?? 5);
-          },
-        }),
-      ]);
-
-      const loadedTables: Table[] = tablesData.data.tables ?? [];
-      setTables(loadedTables);
-
-      if (meData.data?.restaurant) {
-        setRestaurantName(meData.data.restaurant.name ?? "");
-        setTaxName(meData.data.restaurant.taxName ?? "GST");
-        setTaxPercent(meData.data.restaurant.taxPercent ?? 5);
-      }
-
-      // On first paint, open the requested / first busy table immediately so the
-      // page never shows an empty bill while the user waits.
-      if (isInitial && !selectedTableRef.current && loadedTables.length > 0) {
-        const firstActive = loadedTables.find((table) => table.id === requestedTableIdRef.current)
-          ?? loadedTables.find((t) => (t.activeOrderCount ?? 0) > 0 || t.status === "OCCUPIED")
-          ?? loadedTables[0];
-        void loadBill(firstActive);
-      }
-    } catch (err) {
-      console.error("Failed to fetch tables:", err);
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, []);
-
   // Fetch specific table bill
   const loadBill = useCallback(async (table: Table, silent = false) => {
     const requestSequence = ++billLoadSequenceRef.current;
     const isSwitchingTables = selectedTableRef.current?.id !== table.id;
+    selectedTableRef.current = table;
     setSelectedTable(table);
     if (isSwitchingTables) {
       setSession(null);
@@ -225,12 +192,13 @@ export default function BillPage() {
     }
     if (!silent) setLoading(true);
     try {
-      const { data } = await cachedJson<{ session?: Session | null; restaurant?: { taxName?: string; taxPercent?: number } }>(
-        `admin:/api/admin/table-bill/${table.id}`,
-        `/api/admin/table-bill/${table.id}`,
-        { ttlMs: 5_000 },
+      const url = `/api/admin/table-bill/${table.id}`;
+      const data = await fetchJsonCached<{ session?: Session | null; restaurant?: { taxName?: string; taxPercent?: number } }>(
+        `admin:${url}`, url,
       );
       if (requestSequence !== billLoadSequenceRef.current) return;
+      setReadError("");
+      savedPacking.current = data.session ? { sessionId: data.session.id, cents: data.session.packingCents ?? 0 } : null;
       setSession(data.session ?? null);
       setSessionTableId(table.id);
       if (data.restaurant) {
@@ -239,14 +207,53 @@ export default function BillPage() {
       }
     } catch (err) {
       if (requestSequence !== billLoadSequenceRef.current) return;
-      console.error("Failed to load table bill:", err);
+      setSession(null);
+      setSessionTableId(null);
+      setReadError("Could not refresh the bill. Select the table again to retry.");
     } finally {
-      if (requestSequence === billLoadSequenceRef.current && !silent) setLoading(false);
+      if (requestSequence === billLoadSequenceRef.current) setLoading(false);
     }
   }, []);
 
+  const tableSequence = useRef(0);
+  const fetchTablesAndRestaurant = useCallback(async (initial = false) => {
+    const seq = ++tableSequence.current;
+    function apply(list: Table[]) {
+      tablesRef.current = list;
+      setTables(list);
+      if ((initial || requestedTableIdRef.current) && !selectedTableRef.current) {
+        const table = list.find(t => t.id === requestedTableIdRef.current)
+          ?? list.find(t => (t.activeOrderCount ?? 0) > 0 || t.status === "OCCUPIED")
+          ?? list[0];
+        if (table) void loadBill(table);
+      }
+    }
+    const key = "admin:/api/admin/tables";
+    if (initial) {
+      const cached = peekCache<{ tables: Table[] }>(key, 60_000);
+      if (cached) {
+        setTables(cached.tables);
+        const requested = requestedTableIdRef.current
+          ? cached.tables.find(t => t.id === requestedTableIdRef.current)
+          : cached.tables.find(t => (t.activeOrderCount ?? 0) > 0 || t.status === "OCCUPIED");
+        if (requested) void loadBill(requested);
+      }
+    }
+    setIsRefreshing(true);
+    try {
+      const data = await fetchJsonCached<{ tables: Table[] }>(key, "/api/admin/tables");
+      if (seq === tableSequence.current) apply(data.tables);
+    } catch {
+      if (seq === tableSequence.current) setReadError("Could not refresh tables. Please retry.");
+    } finally {
+      if (seq === tableSequence.current) setIsRefreshing(false);
+    }
+  }, [loadBill]);
+
+  const historySequence = useRef(0);
   // Fetch historical bills (10 per page)
   const fetchBills = useCallback(async (targetPage = billsPage) => {
+    const seq = ++historySequence.current;
     try {
       setBillsLoading(true);
       const query = new URLSearchParams({
@@ -254,14 +261,16 @@ export default function BillPage() {
         limit: "10",
         search: billsSearch,
         paymentMethod: billsMethodFilter,
+        paymentStatus: "PAID",
       });
       const url = `/api/admin/bills?${query.toString()}`;
 
-      const { data } = await cachedJson<{
+      const data = await fetchJsonCached<{
         bills?: StoredBill[];
         pagination?: { totalPages?: number; total?: number };
         totalRevenueCents?: number;
-      }>(`admin:${url}`, url, { ttlMs: 15_000 });
+      }>(`admin:${url}`, url);
+      if (seq !== historySequence.current) return;
 
       setBills(data.bills ?? []);
       setBillsTotalPages(data.pagination?.totalPages ?? 1);
@@ -270,7 +279,7 @@ export default function BillPage() {
     } catch (err) {
       console.error("Failed to fetch bills:", err);
     } finally {
-      setBillsLoading(false);
+      if (seq === historySequence.current) setBillsLoading(false);
     }
   }, [billsPage, billsSearch, billsMethodFilter]);
 
@@ -286,53 +295,35 @@ export default function BillPage() {
   }, [activeTab, billsPage, billsSearch, billsMethodFilter, fetchBills]);
 
   useEffect(() => {
-    const onRestaurantEvent = (event: Event) => {
-      const payload = (event as CustomEvent).detail;
-      invalidateCache("admin:/api/admin/table-bill");
-      invalidateCache("admin:/api/admin/bills");
-      if (payload?.type === "service_request_created") {
-        const request = payload.data?.request;
-        if (!request?.requests?.includes("pay_bill")) return;
-        invalidateCache("admin:/api/admin/tables");
-        void fetchTablesAndRestaurant(false);
-        setActiveTab("live");
-        const openRequestedTable = () => {
-          const requestedTable = tablesRef.current.find((item) => item.id === request.tableId);
-          if (requestedTable) void loadBill(requestedTable, selectedTableRef.current?.id === requestedTable.id);
-        };
-        if (tablesRef.current.some((item) => item.id === request.tableId)) openRequestedTable();
-        else void fetchTablesAndRestaurant(false).then(openRequestedTable);
-        return;
-      }
-      if (payload?.type === "resync" || payload?.type === "bill_updated" || payload?.type === "order_updated") {
-        invalidateCache("admin:/api/admin/tables");
-        void fetchTablesAndRestaurant(false);
-        const selected = selectedTableRef.current;
-        if (selected) void loadBill(selected, true);
-        return;
-      }
-      const data = payload?.data ?? {};
-      const order = data.order ?? data;
-      const tableId = data.tableId ?? order.tableId ?? order.table?.id;
-      if (!tableId) return;
-      invalidateCache("admin:/api/admin/tables");
-      void fetchTablesAndRestaurant(false);
+    if (activeTab === "history") {
+      return watchAdminChanges(() => fetchBills(), ({ type }) => type === "bill_updated");
+    }
+    let reloadSelected = false;
+    let requestedId: string | undefined;
+    return watchAdminChanges(async () => {
       const selected = selectedTableRef.current;
-      if (selected && selected.id === tableId) void loadBill(selected, true);
-    };
-    window.addEventListener("inforyse:restaurant-event", onRestaurantEvent);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void fetchTablesAndRestaurant(false);
-        if (selectedTableRef.current) void loadBill(selectedTableRef.current, true);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.removeEventListener("inforyse:restaurant-event", onRestaurantEvent);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [fetchTablesAndRestaurant, loadBill]);
+      const refreshBill = reloadSelected;
+      const requested = requestedId;
+      reloadSelected = false;
+      requestedId = undefined;
+      const list = fetchTablesAndRestaurant();
+      if (requested) {
+        await list;
+        const table = tablesRef.current.find(t => t.id === requested);
+        if (table && !busyRef.current && selected === selectedTableRef.current) await loadBill(table, table.id === selected?.id);
+      } else if (selected && refreshBill) {
+        await Promise.all([list, loadBill(selected, true)]);
+      } else await list;
+    }, ({ type, data }) => {
+      const order = data?.order ?? data;
+      if (order?.orderType === "DELIVERY") return false;
+      const request = data?.request;
+      const tableId = request?.tableId ?? order?.tableId ?? order?.table?.id;
+      if (type === "service_request_created" && request?.requests?.includes("pay_bill")) requestedId = tableId;
+      if (!tableId || tableId === selectedTableRef.current?.id) reloadSelected = true;
+      return true;
+    });
+  }, [activeTab, fetchBills, fetchTablesAndRestaurant, loadBill]);
 
   // Generate the final bill and push it to the guest instantly (one tap).
   async function generateAndShareBill() {
@@ -344,20 +335,23 @@ export default function BillPage() {
     setIsSubmittingBill(true);
     setBillSubmitError("");
     try {
+      if (!await savePackingCharge()) return;
       const response = await fetch(`/api/admin/table-bill/${selectedTable.id}/generate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Admin-Restaurant": restaurantId },
         body: JSON.stringify({ tableSessionId: session.id }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) throw new Error(data?.error || "Could not generate the bill");
+      if (selectedTableRef.current?.id !== selectedTable.id) return;
       if (data?.billUrl) {
         setDigitalBillUrl(data.billUrl);
         window.open(data.billUrl, "_blank", "noopener");
       }
       invalidateCache("admin:/api/admin/bills");
-      invalidateCache("admin:/api/admin/table-bill");
-      await loadBill(selectedTable, true);
+      if (data.bill?.customerPhone || data.bill?.customerEmail) {
+        setSession(previous => previous?.id === session.id ? { ...previous, billCustomerPhone: data.bill.customerPhone, billCustomerEmail: data.bill.customerEmail } : previous);
+      }
     } catch (error) {
       setBillSubmitError(error instanceof Error ? error.message : "Could not generate the bill");
     } finally {
@@ -395,21 +389,32 @@ export default function BillPage() {
 
   async function savePackingCharge() {
     if (!session || !selectedTable) return false;
+    const cents = session.packingCents ?? 0;
+    if (savedPacking.current?.sessionId === session.id && savedPacking.current.cents === cents) return true;
+    const pending = packingRequest.current;
+    if (pending?.sessionId === session.id && pending.cents === cents) return pending.promise;
+    const promise = persistPackingCharge(session.id, selectedTable.id, cents);
+    packingRequest.current = { sessionId: session.id, cents, promise };
+    return promise;
+  }
+
+  async function persistPackingCharge(sessionId: string, tableId: string, cents: number) {
     setPackingSaving(true);
     setPackingError("");
     try {
-      const response = await fetch(`/api/admin/table-bill/${selectedTable.id}`, {
+      const response = await fetch(`/api/admin/table-bill/${tableId}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tableSessionId: session.id, packingCents: session.packingCents ?? 0 }),
+        headers: { "Content-Type": "application/json", "X-Admin-Restaurant": restaurantId },
+        body: JSON.stringify({ tableSessionId: sessionId, packingCents: cents }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not save the optional charge.");
+      savedPacking.current = { sessionId, cents };
       return true;
     } catch (error) {
       setPackingError(error instanceof Error ? error.message : "Could not save the optional charge.");
       return false;
-    } finally { setPackingSaving(false); }
+    } finally { packingRequest.current = null; setPackingSaving(false); }
   }
 
   async function prepareDigitalBill() {
@@ -420,7 +425,7 @@ export default function BillPage() {
     try {
       const response = await fetch(`/api/admin/table-bill/${selectedTable.id}/prepare`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Admin-Restaurant": restaurantId },
         body: JSON.stringify({
           tableSessionId: session.id,
           customerName: customerNameInput.trim() || undefined,
@@ -453,7 +458,7 @@ export default function BillPage() {
     try {
       const res = await fetch("/api/admin/bills", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Admin-Restaurant": restaurantId },
         body: JSON.stringify({
           tableId: selectedTable.id,
           tableSessionId: session.id,
@@ -485,6 +490,9 @@ export default function BillPage() {
         await printBill(data.bill.billNumber, data.bill.shareToken);
       }
 
+      ++billLoadSequenceRef.current;
+      invalidateCache("admin:/api/admin/tables");
+      invalidateCache("admin:/api/admin/bills");
       setSettlingPayment(false);
       // Immediately reset local table tab to clean available state
       setSession(null);
@@ -888,6 +896,7 @@ export default function BillPage() {
 
           {/* Bill panel */}
           <div className="flex-1 flex flex-col overflow-hidden">
+            {readError && <p role="alert" className="p-3 text-sm text-red-700">{readError}</p>}
             {!selectedTable ? (
               <div className="flex-1 flex flex-col items-center justify-center text-gray-300 gap-3">
                 <Receipt className="h-16 w-16 text-gray-300" />

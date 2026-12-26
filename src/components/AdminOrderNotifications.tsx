@@ -105,6 +105,7 @@ export default function AdminOrderNotifications({ restaurantId, realtimeTranspor
   }, []);
 
   useEffect(() => {
+    const headers = { "X-Admin-Restaurant": restaurantId };
     const storageKey = `${STORAGE_KEY}:${restaurantId}`;
     seen.current = new Set();
     setOrders([]);
@@ -174,7 +175,7 @@ export default function AdminOrderNotifications({ restaurantId, realtimeTranspor
       const since = cursor.current;
       const requestStartedAt = Date.now();
       try {
-        const response = await fetch(`/api/admin/notifications?since=${encodeURIComponent(since)}`, { cache: "no-store" });
+        const response = await fetch(`/api/admin/notifications?since=${encodeURIComponent(since)}`, { headers, cache: "no-store" });
         if (response.status === 401) {
           authorized = false;
           source?.close();
@@ -215,8 +216,7 @@ export default function AdminOrderNotifications({ restaurantId, realtimeTranspor
         cursor.current = new Date(requestStartedAt - 2000).toISOString();
         // Reconcile after reconnect so events missed during a disconnect are
         // shown once, without polling while the stream is unavailable.
-        if (discoveredOrder) window.dispatchEvent(new CustomEvent("inforyse:restaurant-event", { detail: { type: "resync" } }));
-        if (emitResync) window.dispatchEvent(new CustomEvent("inforyse:restaurant-event", { detail: { type: "resync" } }));
+        if (discoveredOrder || emitResync) window.dispatchEvent(new CustomEvent("inforyse:restaurant-event", { detail: { type: "resync" } }));
       } catch { /* The realtime stream remains active; retry on reconnect/focus. */ }
       finally { snapshotBusy = false; }
     };
@@ -421,7 +421,7 @@ export default function AdminOrderNotifications({ restaurantId, realtimeTranspor
       if (disposed || changeCheckBusy || document.visibilityState === "hidden") return;
       changeCheckBusy = true;
       try {
-        const response = await fetch("/api/admin/order-version", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        const response = await fetch("/api/admin/order-version", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) });
         if (response.status === 401) {
           authorized = false;
           router.replace("/admin/login");

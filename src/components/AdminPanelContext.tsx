@@ -3,8 +3,8 @@
 import { createContext, useContext } from "react";
 import { setAdminCacheRestaurantId } from "@/lib/cachedFetch";
 
-type AdminPanelContextValue = { restaurantId: string | null; restaurantName: string; userRole: string };
-const AdminPanelContext = createContext<AdminPanelContextValue>({ restaurantId: null, restaurantName: "Your Restaurant", userRole: "OWNER" });
+type AdminPanelContextValue = { restaurantId: string; slug: string; restaurantName: string; userRole: string };
+const AdminPanelContext = createContext<AdminPanelContextValue>({ restaurantId: "", slug: "", restaurantName: "Your Restaurant", userRole: "OWNER" });
 
 export function AdminPanelContextProvider({
   value,

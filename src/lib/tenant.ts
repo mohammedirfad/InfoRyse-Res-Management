@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import { getSession } from "./auth";
 import { db } from "./db";
 import { databaseUnavailableResponse } from "./databaseErrors";
@@ -22,6 +23,10 @@ export async function requireFastRestaurantUser() {
     throw new ForbiddenError("Not a restaurant user");
   }
   if (!session.restaurantId) throw new ForbiddenError("No restaurant on session");
+  // Another tab can change the shared login cookie. A client hint can only
+  // reject a mismatch, never grant access or select the tenant.
+  const expected = headers().get("x-admin-restaurant");
+  if (expected && expected !== session.restaurantId) throw new UnauthorizedError("Restaurant session changed");
   const cached = restaurantActiveCache.get(session.restaurantId);
   if (cached && cached.expiresAt > Date.now() && !cached.active) {
     throw new ForbiddenError("Restaurant account is inactive");
@@ -51,6 +56,10 @@ export async function requireRestaurantUser() {
     throw new ForbiddenError("Not a restaurant user");
   }
   if (!session.restaurantId) throw new ForbiddenError("No restaurant on session");
+  // Another tab can change the shared login cookie. A client hint can only
+  // reject a mismatch, never grant access or select the tenant.
+  const expected = headers().get("x-admin-restaurant");
+  if (expected && expected !== session.restaurantId) throw new UnauthorizedError("Restaurant session changed");
   const now = Date.now();
   let cached = restaurantActiveCache.get(session.restaurantId);
   if (!cached || cached.expiresAt <= now) {

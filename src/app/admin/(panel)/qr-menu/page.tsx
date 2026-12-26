@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Download, Printer, Share2, RefreshCw, Eye, X, QrCode, ToggleLeft, ToggleRight } from "lucide-react";
-import { cachedJson, peekCache, invalidateCache } from "@/lib/cachedFetch";
+import { useAdminPanelContext } from "@/components/AdminPanelContext";
+import { fetchJsonCached, peekCache, invalidateCache } from "@/lib/cachedFetch";
 import QRCode from "qrcode";
 
 type Table = {
@@ -15,20 +16,15 @@ export default function QrMenuPage() {
   const [selected, setSelected] = useState<Table | null>(null);
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
   const [activeOnly, setActiveOnly] = useState(false);
-  const [restaurantName, setRestaurantName] = useState(() => peekCache<{ restaurant?: { name?: string } }>("admin:/api/admin/me")?.restaurant?.name ?? "Your Restaurant");
+  const { restaurantName, slug } = useAdminPanelContext();
   const [deliveryQr, setDeliveryQr] = useState("");
   const [deliveryUrl, setDeliveryUrl] = useState("");
 
   async function load(bust = false) {
     if (bust) invalidateCache("admin:/api/admin/tables");
     try {
-      const [tablesData, meData] = await Promise.all([
-        cachedJson<{ tables?: Table[] }>("admin:/api/admin/tables", "/api/admin/tables"),
-        cachedJson<{ restaurant?: { name?: string; slug?: string } }>("admin:/api/admin/me", "/api/admin/me"),
-      ]);
-      setTables(tablesData.data.tables ?? []);
-      setRestaurantName(meData.data.restaurant?.name ?? "Your Restaurant");
-      const slug = meData.data.restaurant?.slug;
+      const result = await fetchJsonCached<{ tables: Table[] }>("admin:/api/admin/tables", "/api/admin/tables");
+      setTables(result.tables);
       if (slug) {
         const url = `${window.location.origin}/r/${encodeURIComponent(slug)}/delivery`;
         setDeliveryUrl(url);

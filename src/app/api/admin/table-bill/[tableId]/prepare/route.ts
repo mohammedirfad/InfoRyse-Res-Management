@@ -2,7 +2,7 @@ import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
-import { getCurrentTableSession } from "@/lib/tableSessions";
+import { readTableBill, resolveBillRequests } from "@/lib/tableBillSnapshot";
 import { getPublicAppUrl } from "@/lib/appUrl";
 import { emitOrderEvent } from "@/lib/events";
 import { calculateTaxBreakdown, getTaxRates, taxSummary } from "@/lib/taxes";
@@ -25,18 +25,10 @@ export async function POST(req: Request, { params }: { params: { tableId: string
 
     const result = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${params.tableId}))::text AS "locked"`;
-      const current = await getCurrentTableSession(tx, params.tableId, restaurantId);
-      if (!current || current.id !== body.tableSessionId) return { error: "This table session has expired." } as const;
-
-      const [session, table, restaurant] = await Promise.all([
-        tx.tableSession.findFirst({
-          where: { id: current.id, restaurantId, status: "OPEN" },
-          include: { orders: { where: { status: { not: "CANCELLED" } }, include: { items: true }, orderBy: { createdAt: "asc" } } },
-        }),
-        tx.table.findFirst({ where: { id: params.tableId, restaurantId }, select: { id: true, label: true } }),
-        tx.restaurant.findUnique({ where: { id: restaurantId }, select: { taxName: true, taxPercent: true, additionalTaxes: true, discountActive: true, discountPercent: true, discountName: true } }),
-      ]);
-      if (!session || !table || !restaurant || !session.orders.length) return { error: "There are no served items ready to bill." } as const;
+      const snapshot = await readTableBill(tx, restaurantId, params.tableId);
+      if (!snapshot?.session || snapshot.session.id !== body.tableSessionId) return { error: "This table session has expired." } as const;
+      const { session, table, restaurant, preparedBill: existing } = snapshot;
+      if (!session.orders.length) return { error: "There are no served items ready to bill." } as const;
 
       const resolvedPhone = phone || session.orders.find((order) => order.customerPhone)?.customerPhone || "";
       const resolvedEmail = email || session.orders.find((order) => order.customerEmail)?.customerEmail || "";
@@ -83,8 +75,8 @@ export async function POST(req: Request, { params }: { params: { tableId: string
         paidAt: null,
         itemsJson: JSON.stringify(items),
       };
-      const existing = await tx.bill.findFirst({ where: { restaurantId, tableSessionId: session.id }, orderBy: { createdAt: "desc" } });
       if (existing?.paymentStatus === "PAID") return { error: "This table session is already paid." } as const;
+      const resolved = await resolveBillRequests(tx, restaurantId, session.id);
       let bill;
       if (existing) {
         bill = await tx.bill.update({ where: { id: existing.id }, data: {
@@ -101,21 +93,17 @@ export async function POST(req: Request, { params }: { params: { tableId: string
           ...billData,
         } });
       }
-      const resolved = await tx.serviceRequest.updateMany({
-        where: { restaurantId, tableSessionId: session.id, requests: { has: "pay_bill" }, status: { in: ["PENDING", "IN_PROGRESS"] } },
-        data: { status: "COMPLETED" },
-      });
-      return { bill, tableId: table.id, resolvedBillRequest: resolved.count > 0, guestRequested: Boolean(session.billRequestedAt) || resolved.count > 0 } as const;
+
+      return { bill, tableId: table.id, resolved, guestRequested: Boolean(session.billRequestedAt) || resolved.length > 0 } as const;
     });
     if ("error" in result) return Response.json({ error: result.error }, { status: 409 });
 
     void emitOrderEvent({ restaurantId, type: "bill_updated", data: { billId: result.bill.id, billNumber: result.bill.billNumber, tableId: result.tableId, tableSessionId: result.bill.tableSessionId, shareToken: result.guestRequested ? result.bill.shareToken : null, paymentStatus: result.bill.paymentStatus } });
-    if (result.resolvedBillRequest) {
-      const request = await db.serviceRequest.findFirst({ where: { restaurantId, tableSessionId: result.bill.tableSessionId, requests: { has: "pay_bill" }, status: "COMPLETED" }, orderBy: { updatedAt: "desc" }, select: { id: true, tableId: true, tableSessionId: true, tableLabel: true, requests: true, custom: true, status: true, createdAt: true } });
-      if (request) void emitOrderEvent({ restaurantId, type: "service_request_updated", data: { request } });
+    for (const request of result.resolved) {
+      void emitOrderEvent({ restaurantId, type: "service_request_updated", data: { request } });
     }
 
-    const bill = await db.bill.findUniqueOrThrow({ where: { id: result.bill.id } });
+    const bill = result.bill;
     return Response.json({ bill, billUrl: `${getPublicAppUrl(req.url)}/bill/${bill.shareToken}` }, { status: 201 });
   } catch (error) {
     if (error instanceof z.ZodError) return Response.json({ error: error.issues[0]?.message || "Invalid bill details" }, { status: 400 });
