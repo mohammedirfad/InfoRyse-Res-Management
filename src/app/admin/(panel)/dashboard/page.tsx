@@ -40,9 +40,10 @@ const DASHBOARD_ORDERS_URL = "/api/admin/orders?view=dashboard";
 
 type DashboardSnapshot = { orders: Order[]; restaurantName: string; userRole: string };
 
-function readSnapshot(): DashboardSnapshot | null {
+function readSnapshot(restaurantId: string | null): DashboardSnapshot | null {
+  if (!restaurantId) return null;
   try {
-    const cached = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
+    const cached = sessionStorage.getItem(`${DASHBOARD_CACHE_KEY}:${restaurantId}`);
     if (!cached) return null;
     const snapshot = JSON.parse(cached);
     return {
@@ -70,7 +71,7 @@ function buildHourlySales(orders: Order[]) {
 
 export default function DashboardPage() {
   const panel = useAdminPanelContext();
-  const [orders, setOrders] = useState<Order[]>(() => readSnapshot()?.orders ?? []);
+  const [orders, setOrders] = useState<Order[]>(() => readSnapshot(panel.restaurantId)?.orders ?? []);
   const [restaurantName, setRestaurantName] = useState(panel.restaurantName);
   const [userRole, setUserRole] = useState(panel.userRole);
 
@@ -79,6 +80,10 @@ export default function DashboardPage() {
 
   useEffect(() => {
     let cancelled = false;
+    const snapshot = readSnapshot(panel.restaurantId);
+    setOrders(snapshot?.orders ?? []);
+    setRestaurantName(panel.restaurantName);
+    setUserRole(panel.userRole);
     const applyOrders = (ordersData: { orders?: Order[] }) => {
       if (cancelled) return;
       const nextOrders = ordersData.orders ?? [];
@@ -88,7 +93,7 @@ export default function DashboardPage() {
       setRestaurantName(nextName);
       setUserRole(nextRole);
       try {
-        sessionStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify({ orders: nextOrders, restaurantName: nextName, userRole: nextRole }));
+        if (panel.restaurantId) sessionStorage.setItem(`${DASHBOARD_CACHE_KEY}:${panel.restaurantId}`, JSON.stringify({ orders: nextOrders, restaurantName: nextName, userRole: nextRole }));
       } catch { /* storage can be disabled or full */ }
     };
 
@@ -103,7 +108,7 @@ export default function DashboardPage() {
       .finally(() => { if (!cancelled) setLoading(false); });
 
     return () => { cancelled = true; };
-  }, [panel.restaurantName, panel.userRole]);
+  }, [panel.restaurantId, panel.restaurantName, panel.userRole]);
 
   const today = orders.filter(
     (o) => new Date(o.createdAt).toDateString() === new Date().toDateString()

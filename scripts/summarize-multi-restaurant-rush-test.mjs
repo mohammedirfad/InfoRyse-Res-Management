@@ -1,0 +1,10 @@
+import { readFile, readdir, stat } from "node:fs/promises";
+import { resolve } from "node:path";
+const directory = resolve("test-results");
+const files = (await readdir(directory)).filter((file) => /^multi-restaurant-rush-[A-Z0-9]+\.json$/.test(file));
+const candidates = await Promise.all(files.map(async (file) => ({ file, modified: (await stat(resolve(directory, file))).mtimeMs })));
+candidates.sort((a, b) => b.modified - a.modified);
+if (!candidates.length) throw new Error("No multi-restaurant rush report found.");
+const reportFile = candidates[0].file;
+const report = JSON.parse(await readFile(resolve(directory, reportFile), "utf8"));
+console.log(JSON.stringify({ reportFile, runId: report.runId, startedAt: report.startedAt, finishedAt: report.finishedAt, tableCount: report.tableCount, groups: report.groups, phases: report.phases, error: report.error }, null, 2));

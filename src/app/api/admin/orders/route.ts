@@ -4,19 +4,19 @@ import { unstable_cache } from "next/cache";
 
 export const dynamic = "force-dynamic";
 
-function getCachedOrderStatusCounts(restaurantId: string) {
+function getCachedOrderStatusCounts(restaurantId: string, includeDeliveryHistory: boolean) {
   return unstable_cache(
     () => db.order.groupBy({
       by: ["status"],
       where: {
         restaurantId,
-        orderType: { not: "DELIVERY" },
+        ...(includeDeliveryHistory ? {} : { orderType: { not: "DELIVERY" } }),
         createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
         NOT: { idempotencyKey: { startsWith: "assist_" } },
       },
       _count: { _all: true },
     }),
-    ["admin-order-status-counts-v1", restaurantId],
+    ["admin-order-status-counts-v2", restaurantId, includeDeliveryHistory ? "with-delivery-history" : "kitchen-orders"],
     { revalidate: 5, tags: [`admin-order-status-counts:${restaurantId}`] },
   )();
 }
@@ -97,9 +97,13 @@ export async function GET(request: Request) {
       return Response.json({ analytics }, { headers: { "Cache-Control": "private, no-store" } });
     }
 
+    const requestedStatus = url.searchParams.get("status") ?? "all";
+    // Active deliveries have their own workflow in Home Deliveries. Once
+    // completed or cancelled, include them in the shared order history.
+    const includeDeliveryHistory = dashboardView || requestedStatus === "completed" || requestedStatus === "cancelled";
     const baseWhere: any = {
       restaurantId,
-      orderType: { not: "DELIVERY" },
+      ...(!includeDeliveryHistory ? { orderType: { not: "DELIVERY" } } : {}),
       createdAt,
       NOT: { idempotencyKey: { startsWith: "assist_" } },
     };
@@ -110,7 +114,7 @@ export async function GET(request: Request) {
     const page = Math.max(1, Number.isFinite(requestedPage) ? requestedPage : 1);
 
     if (paginatedView) {
-      const status = url.searchParams.get("status") ?? "all";
+      const status = requestedStatus;
       if (status === "new") where.status = { in: ["NEW", "ACCEPTED"] };
       else if (["preparing", "ready", "completed", "cancelled"].includes(status)) {
         where.status = status.toUpperCase();
@@ -176,7 +180,7 @@ export async function GET(request: Request) {
       ...(paginatedView ? { skip: (page - 1) * limit, take: limit } : { take: 200 }),
       } as any),
       paginatedView ? db.order.count({ where }) : Promise.resolve(0),
-      paginatedView ? getCachedOrderStatusCounts(restaurantId) : Promise.resolve([]),
+      paginatedView ? getCachedOrderStatusCounts(restaurantId, includeDeliveryHistory) : Promise.resolve([]),
     ]);
 
     const responseBody = paginatedView

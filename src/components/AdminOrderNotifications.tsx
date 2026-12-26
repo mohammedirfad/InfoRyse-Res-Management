@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Bell, Check, ReceiptText, Volume2, VolumeX, X } from "lucide-react";
 import { formatDate, formatRupees, formatTime } from "@/lib/utils";
 import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
+import { isTenantRealtimeEvent } from "@/lib/tenantScope";
 
 type IncomingOrder = {
   id: string;
@@ -47,7 +48,7 @@ const SERVICE_LABELS: Record<string, string> = {
 
 const STORAGE_KEY = "inforyse_admin_seen_orders_v1";
 
-export default function AdminOrderNotifications({ realtimeTransport = "sse" }: { realtimeTransport?: "sse" | "redis-ws" }) {
+export default function AdminOrderNotifications({ restaurantId, realtimeTransport = "sse" }: { restaurantId: string; realtimeTransport?: "sse" | "redis-ws" }) {
   const [orders, setOrders] = useState<IncomingOrder[]>([]);
   const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
   const [serviceToast, setServiceToast] = useState<ServiceRequest | null>(null);
@@ -104,8 +105,12 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
   }, []);
 
   useEffect(() => {
+    const storageKey = `${STORAGE_KEY}:${restaurantId}`;
+    seen.current = new Set();
+    setOrders([]);
+    setServiceRequests([]);
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = localStorage.getItem(storageKey);
       if (saved) seen.current = new Set(JSON.parse(saved));
       const savedSound = localStorage.getItem("inforyse_admin_order_sound");
       if (savedSound !== null) {
@@ -147,14 +152,14 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
     const announcedServiceRequestIds = new Set<string>();
     const processedEventAt = new Map<string, number>();
     const tabId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const crossTab = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("inforyse-admin-restaurant-events") : null;
+    const crossTab = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`inforyse-admin-restaurant-events:${restaurantId}`) : null;
     const useRedisWebSocket = realtimeTransport === "redis-ws";
     const remember = (order: IncomingOrder) => {
       if (!order?.id || seen.current.has(order.id)) return;
       seen.current.add(order.id);
       const trimmed = [...seen.current].slice(-200);
       seen.current = new Set(trimmed);
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed)); } catch { /* ignore */ }
+      try { localStorage.setItem(storageKey, JSON.stringify(trimmed)); } catch { /* ignore */ }
       setOrders((current) => [order, ...current.filter((item) => item.id !== order.id)].slice(0, 25));
       if (soundEnabledRef.current && document.visibilityState === "visible" && document.hasFocus()) chime();
       // Keep the same toast on every admin route, including the Orders page.
@@ -240,7 +245,9 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
       if (reconnected && document.visibilityState === "visible") void loadSnapshot(true);
     };
     const onRestaurantEvent = (event: any, relayToOtherTabs = true) => {
-      if (!event || typeof event.type !== "string") return;
+      if (!isTenantRealtimeEvent(event, restaurantId)) return;
+      // Every server-published restaurant event carries this ID. Fail closed
+      // so a stale tab or cross-tab message can never mutate another tenant's UI.
       const data = event.data ?? {};
       const request = data.request;
       const order = data.order ?? data;
@@ -460,7 +467,7 @@ export default function AdminOrderNotifications({ realtimeTransport = "sse" }: {
       crossTab?.close();
       if (audio.current) void audio.current.close();
     };
-  }, [chime, realtimeTransport, router]);
+  }, [chime, realtimeTransport, restaurantId, router]);
 
   function toggleSound() {
     const next = !soundEnabled;

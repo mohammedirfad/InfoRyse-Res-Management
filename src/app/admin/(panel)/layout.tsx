@@ -54,12 +54,12 @@ export default async function AdminPanelLayout({ children }: { children: React.R
   return (
     <div className="min-h-screen flex bg-gray-50 relative">
       <AdminSidebar restaurant={restaurant} userRole={session.role} />
-      <AdminOrderNotifications realtimeTransport={isAdminRedisRealtimeConfigured() ? "redis-ws" : "sse"} />
+      <AdminOrderNotifications restaurantId={restaurant.id} realtimeTransport={isAdminRedisRealtimeConfigured() ? "redis-ws" : "sse"} />
       {/* On mobile: full width (sidebar is overlay). On desktop: sidebar takes 256px */}
       <main className="admin-panel-main flex-1 overflow-y-auto min-w-0 lg:pl-0 pl-0">
         {/* Mobile top padding so hamburger button doesn't cover content */}
         <div className="lg:hidden h-14" />
-        <AdminPanelContextProvider value={{ restaurantName: restaurant.name, userRole: session.role }}>
+        <AdminPanelContextProvider value={{ restaurantId: restaurant.id, restaurantName: restaurant.name, userRole: session.role }}>
           {children}
         </AdminPanelContextProvider>
       </main>

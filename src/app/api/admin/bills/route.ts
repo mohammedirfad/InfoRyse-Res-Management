@@ -20,15 +20,20 @@ export async function GET(req: Request) {
     const limit = Math.max(1, parseInt(url.searchParams.get("limit") ?? "10", 10));
     const search = (url.searchParams.get("search") ?? "").trim();
     const paymentMethod = (url.searchParams.get("paymentMethod") ?? "all").trim().toUpperCase();
+    const paymentStatus = (url.searchParams.get("paymentStatus") ?? "all").trim().toUpperCase();
     const exportAll = url.searchParams.get("export") === "true";
     const analyticsView = url.searchParams.get("analytics") === "true";
     const supportedPaymentMethods = new Set(["CASH", "UPI", "CARD", "OTHER"]);
+    const supportedPaymentStatuses = new Set(["PAID", "PENDING"]);
     if (paymentMethod !== "ALL" && !supportedPaymentMethods.has(paymentMethod)) {
       return Response.json({ error: "Choose a supported payment method." }, { status: 400 });
     }
+    if (paymentStatus !== "ALL" && !supportedPaymentStatuses.has(paymentStatus)) {
+      return Response.json({ error: "Choose a supported payment status." }, { status: 400 });
+    }
     if (analyticsView && role !== "OWNER") return Response.json({ error: "Forbidden" }, { status: 403 });
 
-    const whereClause: any = { restaurantId, paymentStatus: "PAID" };
+    const whereClause: any = { restaurantId, ...(analyticsView ? { paymentStatus: "PAID" } : {}) };
 
     if (search) {
       const searchNum = parseInt(search, 10);
@@ -43,6 +48,7 @@ export async function GET(req: Request) {
     if (paymentMethod !== "ALL") {
       whereClause.paymentMethod = paymentMethod;
     }
+    if (paymentStatus !== "ALL") whereClause.paymentStatus = paymentStatus;
     if (exportAll || analyticsView) {
       const from = url.searchParams.get("from");
       const to = url.searchParams.get("to");
@@ -77,15 +83,18 @@ export async function GET(req: Request) {
       });
     }
 
-    const totalBills = await db.bill.count({ where: whereClause });
-    const revenueWhere = exportAll
-      ? whereClause
-      : { restaurantId, paymentStatus: "PAID", ...(whereClause.paymentMethod ? { paymentMethod: whereClause.paymentMethod } : {}) };
-    const totalRevenueAgg = await db.bill.aggregate({
-      where: revenueWhere,
-      _sum: { totalCents: true },
-    });
+    const revenueWhere: any = {
+      restaurantId,
+      paymentStatus: "PAID",
+      ...(whereClause.paymentMethod ? { paymentMethod: whereClause.paymentMethod } : {}),
+      ...(exportAll && whereClause.OR ? { OR: whereClause.OR } : {}),
+    };
+    const [totalBills, totalRevenueAgg] = await Promise.all([
+      db.bill.count({ where: whereClause }),
+      db.bill.aggregate({ where: revenueWhere, _sum: { totalCents: true }, _count: { _all: true } }),
+    ]);
     const totalRevenueCents = totalRevenueAgg._sum.totalCents ?? 0;
+    const paidBillCount = totalRevenueAgg._count._all;
 
     if (exportAll) {
       const allBills = await db.bill.findMany({
@@ -96,6 +105,7 @@ export async function GET(req: Request) {
         bills: allBills,
         total: totalBills,
         totalRevenueCents,
+        paidBillCount,
       });
     }
 
@@ -118,6 +128,7 @@ export async function GET(req: Request) {
         hasPrev: page > 1,
       },
       totalRevenueCents,
+      paidBillCount,
     });
   } catch (err) {
     return tenantErrorResponse(err);

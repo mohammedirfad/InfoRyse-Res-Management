@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   History,
+  Clock,
   Search,
   Download,
   Printer,
@@ -54,15 +55,17 @@ const PAYMENT_ICONS: Record<string, any> = {
 };
 
 export default function PaymentsPage() {
-  const initial = peekCache<{ bills?: StoredBill[]; pagination?: { totalPages?: number; total?: number }; totalRevenueCents?: number }>("admin:/api/admin/bills?page=1&limit=10&search=&paymentMethod=all");
+  const initial = peekCache<{ bills?: StoredBill[]; pagination?: { totalPages?: number; total?: number }; totalRevenueCents?: number; paidBillCount?: number }>("admin:/api/admin/bills?page=1&limit=10&search=&paymentMethod=all&paymentStatus=all");
   const [bills, setBills] = useState<StoredBill[]>(initial?.bills ?? []);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(initial?.pagination?.totalPages ?? 1);
   const [totalCount, setTotalCount] = useState(initial?.pagination?.total ?? 0);
   const [totalRevenue, setTotalRevenue] = useState(initial?.totalRevenueCents ?? 0);
+  const [paidBillCount, setPaidBillCount] = useState(initial?.paidBillCount ?? 0);
   const [search, setSearch] = useState("");
   const [methodFilter, setMethodFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [selectedBillDetail, setSelectedBillDetail] = useState<StoredBill | null>(null);
   const [restaurantName, setRestaurantName] = useState(() => peekCache<{ restaurant?: { name?: string } }>("admin:/api/admin/me")?.restaurant?.name ?? "");
 
@@ -75,6 +78,7 @@ export default function PaymentsPage() {
           limit: "10",
           search,
           paymentMethod: methodFilter,
+          paymentStatus: statusFilter,
         });
         const url = `/api/admin/bills?${query.toString()}`;
         if (force) invalidateCache(`admin:${url}`);
@@ -89,6 +93,7 @@ export default function PaymentsPage() {
         setTotalPages(data.pagination?.totalPages ?? 1);
         setTotalCount(data.pagination?.total ?? 0);
         setTotalRevenue(data.totalRevenueCents ?? 0);
+        setPaidBillCount(data.paidBillCount ?? 0);
         if (meData.data?.restaurant?.name) setRestaurantName(meData.data.restaurant.name);
       } catch (err) {
         console.error("Failed to fetch bills:", err);
@@ -96,7 +101,7 @@ export default function PaymentsPage() {
         setLoading(false);
       }
     },
-    [page, search, methodFilter]
+    [page, search, methodFilter, statusFilter]
   );
 
   useEffect(() => {
@@ -193,7 +198,7 @@ export default function PaymentsPage() {
         "Discount",
         "Tax",
         "Packing",
-        "Total Paid",
+        "Bill Total",
         "Payment Method",
         "Status",
       ];
@@ -241,7 +246,7 @@ export default function PaymentsPage() {
               <div>
                 <h1 className="text-xl font-bold tracking-tight">Payment History & Settled Bills</h1>
                 <p className="text-white/70 text-xs mt-0.5">
-                  Complete immutable ledger of all settled tables, customer receipts, and payment transactions.
+                  Table payments and home-delivery bills, including cash-on-delivery bills awaiting collection.
                 </p>
               </div>
             </div>
@@ -276,11 +281,11 @@ export default function PaymentsPage() {
 
           <div className="bg-white/10 backdrop-blur-xs rounded-2xl p-4 border border-white/10">
             <div className="flex items-center justify-between text-white/70 text-xs font-medium">
-              <span>Total Bills Settled</span>
+              <span>Bills Matching Filters</span>
               <CheckCircle2 className="h-4 w-4 text-amber-300" />
             </div>
             <p className="text-2xl font-black text-white mt-1.5">{totalCount} Bills</p>
-            <p className="text-[11px] text-white/50 mt-1">Generated and archived</p>
+            <p className="text-[11px] text-white/50 mt-1">Paid and pending bills</p>
           </div>
 
           <div className="bg-white/10 backdrop-blur-xs rounded-2xl p-4 border border-white/10">
@@ -289,7 +294,7 @@ export default function PaymentsPage() {
               <DollarSign className="h-4 w-4 text-sky-300" />
             </div>
             <p className="text-2xl font-black text-white mt-1.5">
-              {totalCount > 0 ? formatRupees(Math.round(totalRevenue / totalCount)) : "₹0"}
+              {paidBillCount > 0 ? formatRupees(Math.round(totalRevenue / paidBillCount)) : "₹0"}
             </p>
             <p className="text-[11px] text-white/50 mt-1">Per dining table session</p>
           </div>
@@ -299,7 +304,15 @@ export default function PaymentsPage() {
       {/* Main Content Area */}
       <div className="flex-1 p-6 space-y-4 max-w-7xl w-full mx-auto">
         {/* Filters & Search */}
-        <div className="bg-white rounded-2xl p-4 border border-black/5 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
+        <div className="bg-white rounded-2xl p-4 border border-black/5 shadow-xs flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {["all", "PAID", "PENDING"].map((status) => (
+              <button key={status} onClick={() => { setStatusFilter(status); setPage(1); }} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap transition-all ${statusFilter === status ? "bg-[#132A1E] text-white" : "bg-gray-100 hover:bg-gray-200 text-gray-600"}`}>
+                {status === "all" ? "All statuses" : status === "PAID" ? "Paid" : "Pending collection"}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-col md:flex-row items-center justify-between gap-3">
           <div className="relative w-full md:w-80">
             <Search className="w-4 h-4 absolute left-3.5 top-3 text-gray-400" />
             <input
@@ -326,6 +339,7 @@ export default function PaymentsPage() {
               </button>
             ))}
           </div>
+          </div>
         </div>
 
         {/* Transactions Table */}
@@ -342,7 +356,7 @@ export default function PaymentsPage() {
               </div>
               <p className="text-sm font-bold text-gray-700">No payment history found</p>
               <p className="text-xs text-gray-400 text-center max-w-sm">
-                When an active table bill is paid and finalized from Table Bill panel, its receipt and payment ledger will appear here.
+                Paid table receipts and generated home-delivery bills appear here. Cash-on-delivery bills remain marked pending until collected.
               </p>
             </div>
           ) : (
@@ -356,7 +370,7 @@ export default function PaymentsPage() {
                     <th className="py-3.5 px-4">Date & Time</th>
                     <th className="py-3.5 px-4">Subtotal</th>
                     <th className="py-3.5 px-4">Tax / Disc</th>
-                    <th className="py-3.5 px-4">Total Paid</th>
+                    <th className="py-3.5 px-4">Bill Total</th>
                     <th className="py-3.5 px-4">Method</th>
                     <th className="py-3.5 px-4">Status</th>
                     <th className="py-3.5 px-4 text-right">Actions</th>
@@ -372,7 +386,7 @@ export default function PaymentsPage() {
                         </td>
                         <td className="py-3.5 px-4">
                           <span className="font-bold bg-gray-100 px-2 py-0.5 rounded-md text-gray-800">
-                            Table {b.tableLabel}
+                            {b.tableLabel.startsWith("Delivery #") ? b.tableLabel : `Table ${b.tableLabel}`}
                           </span>
                         </td>
                         <td className="py-3.5 px-4">
@@ -410,8 +424,9 @@ export default function PaymentsPage() {
                           </span>
                         </td>
                         <td className="py-3.5 px-4">
-                          <span className="inline-flex items-center gap-1 bg-emerald-100 text-emerald-800 font-extrabold px-2.5 py-0.5 rounded-full text-[10px]">
-                            <CheckCircle2 className="h-3 w-3" /> PAID
+                          <span className={`inline-flex items-center gap-1 font-extrabold px-2.5 py-0.5 rounded-full text-[10px] ${b.paymentStatus === "PAID" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
+                            {b.paymentStatus === "PAID" ? <CheckCircle2 className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+                            {b.paymentStatus === "PAID" ? "PAID" : "PENDING"}
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right">

@@ -1,6 +1,7 @@
 "use client";
 import { fetchWithRetry } from "@/lib/fetchWithRetry";
 import { getQueryClient } from "@/lib/queryClient";
+import { scopeAdminCacheKey } from "@/lib/tenantScope";
 
 /**
  * Tiny client-side cache used by every admin screen (and the guest pages that
@@ -40,6 +41,16 @@ export type CachedFetchOptions = {
 
 const DEFAULT_TTL = 60_000;
 const DEFAULT_MAX_STALE = 24 * 60 * 60_000;
+let activeRestaurantId: string | null = null;
+
+/** Set by the authenticated admin layout before its pages read cached data. */
+export function setAdminCacheRestaurantId(restaurantId: string | null) {
+  activeRestaurantId = restaurantId;
+}
+
+function scopedKey(key: string) {
+  return scopeAdminCacheKey(key, activeRestaurantId);
+}
 
 function refreshInBackground<T>(key: string, url: string, onUpdate?: (data: T) => void) {
   void fetchJsonCached<T>(key, url).then((data) => onUpdate?.(data)).catch(() => {});
@@ -67,6 +78,7 @@ function writeStorage(key: string, entry: Entry) {
 
 /** Last snapshot we have for a key, or null. Synchronous: safe in useState(). */
 export function peekCache<T>(key: string, maxStaleMs = DEFAULT_MAX_STALE): T | null {
+  key = scopedKey(key);
   const entry = queryClient.getQueryData<Entry>([key]) ?? readStorage(key);
   if (!entry) return null;
   if (Date.now() - entry.savedAt > maxStaleMs) return null;
@@ -76,6 +88,7 @@ export function peekCache<T>(key: string, maxStaleMs = DEFAULT_MAX_STALE): T | n
 
 /** Write a value that came back from the server (or from an optimistic update). */
 export function writeCache<T>(key: string, data: T) {
+  key = scopedKey(key);
   const entry: Entry = { data, savedAt: Date.now() };
   queryClient.setQueryData([key], entry);
   writeStorage(key, entry);
@@ -94,6 +107,7 @@ export function invalidateCache(prefix?: string) {
     }
     return;
   }
+  prefix = scopedKey(prefix);
   queryClient.removeQueries({ predicate: (query) => typeof query.queryKey[0] === "string" && query.queryKey[0].startsWith(prefix) });
   if (typeof window !== "undefined") {
     try {
@@ -123,6 +137,7 @@ export async function cachedJson<T>(
   url: string,
   options: CachedFetchOptions = {},
 ): Promise<{ data: T; fromCache: boolean }> {
+  key = scopedKey(key);
   const { ttlMs = DEFAULT_TTL, maxStaleMs = DEFAULT_MAX_STALE, prefetch = false, onUpdate } = options;
   const entry = queryClient.getQueryData<Entry>([key]) ?? readStorage(key);
   const fresh = entry && Date.now() - entry.savedAt < ttlMs;
@@ -155,6 +170,7 @@ export function fetchJsonCached<T>(
   url: string,
   options: { maxStaleMs?: number } = {},
 ): Promise<T> {
+  key = scopedKey(key);
   return queryClient.fetchQuery({
     queryKey: [key],
     staleTime: 0,
@@ -169,6 +185,7 @@ export function fetchJsonCached<T>(
 
 /** Fire-and-forget warm-up. Failures are silent: the page will fetch on demand. */
 export function prefetchJson(key: string, url: string) {
+  key = scopedKey(key);
   const entry = queryClient.getQueryData<Entry>([key]) ?? readStorage(key);
   if (entry && Date.now() - entry.savedAt < 15_000) return;
   void fetchJsonCached(key, url).catch(() => {});

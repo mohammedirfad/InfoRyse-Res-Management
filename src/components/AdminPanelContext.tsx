@@ -1,9 +1,10 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import { setAdminCacheRestaurantId } from "@/lib/cachedFetch";
 
-type AdminPanelContextValue = { restaurantName: string; userRole: string };
-const AdminPanelContext = createContext<AdminPanelContextValue>({ restaurantName: "Your Restaurant", userRole: "OWNER" });
+type AdminPanelContextValue = { restaurantId: string | null; restaurantName: string; userRole: string };
+const AdminPanelContext = createContext<AdminPanelContextValue>({ restaurantId: null, restaurantName: "Your Restaurant", userRole: "OWNER" });
 
 export function AdminPanelContextProvider({
   value,
@@ -12,6 +13,8 @@ export function AdminPanelContextProvider({
   value: AdminPanelContextValue;
   children: React.ReactNode;
 }) {
+  // This runs before child pages initialize their cache-backed state.
+  if (typeof window !== "undefined") setAdminCacheRestaurantId(value.restaurantId);
   return <AdminPanelContext.Provider value={value}>{children}</AdminPanelContext.Provider>;
 }
 
