@@ -4,6 +4,7 @@ import { checkOrderRateLimit } from "@/lib/rateLimit";
 import { emitOrderEvent } from "@/lib/events";
 import { getOrCreateCurrentTableSession } from "@/lib/tableSessions";
 import { capitalizeInitials } from "@/lib/nameFormat";
+import { databaseUnavailableResponse } from "@/lib/databaseErrors";
 
 export const dynamic = "force-dynamic";
 
@@ -242,6 +243,8 @@ export async function POST(req: Request) {
       { status: 201, headers: { "Server-Timing": serverTiming } }
     );
   } catch (err) {
+    const unavailable = databaseUnavailableResponse(err, "order-create");
+    if (unavailable) return unavailable;
     console.error("[order:create]", err);
     const msg = String(err);
     if (msg.includes("Can't reach database") || msg.includes("ECONNREFUSED")) {

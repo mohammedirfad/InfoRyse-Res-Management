@@ -1,5 +1,6 @@
 import { getSession } from "./auth";
 import { db } from "./db";
+import { databaseUnavailableResponse } from "./databaseErrors";
 
 const restaurantActiveCache = new Map<string, { active: boolean; expiresAt: number }>();
 const RESTAURANT_ACTIVE_TTL_MS = 10_000;
@@ -96,6 +97,8 @@ export function tenantErrorResponse(err: unknown) {
   if (err instanceof ForbiddenError) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
+  const unavailable = databaseUnavailableResponse(err);
+  if (unavailable) return unavailable;
   console.error(err); // goes to Sentry/logs — never leak internals to the client
   return Response.json({ error: "Internal error" }, { status: 500 });
 }

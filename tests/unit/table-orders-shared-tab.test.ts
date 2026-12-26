@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { db } from "@/lib/db";
 import { nanoid } from "nanoid";
 import { GET as getTableOrders } from "@/app/api/public/table-orders/route";
@@ -84,6 +84,18 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
     });
   });
 
+  beforeEach(async () => {
+    if (!restaurant || !table) return;
+    const existingOrders = await db.order.findMany({ where: { restaurantId: restaurant.id, tableId: table.id }, select: { id: true } });
+    const existingOrderIds = existingOrders.map((order) => order.id);
+    if (existingOrderIds.length) {
+      await db.orderStatusHistory.deleteMany({ where: { orderId: { in: existingOrderIds } } });
+      await db.orderItem.deleteMany({ where: { orderId: { in: existingOrderIds } } });
+      await db.order.deleteMany({ where: { id: { in: existingOrderIds } } });
+    }
+    await db.tableSession.deleteMany({ where: { restaurantId: restaurant.id, tableId: table.id } });
+  });
+
   it(
     "unifies multiple guest orders at Table O2 into one shared table session and running bill",
     async () => {
@@ -93,6 +105,7 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
         restaurantId: restaurant.id,
         tableId: table.id,
         status: "OPEN",
+        packingCents: 2000,
       },
     });
 
@@ -105,7 +118,7 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
         idempotencyKey: nanoid(),
         customerName: "Alice",
         orderType: "DINE_IN",
-        status: "NEW",
+        status: "COMPLETED",
         subtotalCents: 47000,
         totalCents: 47000,
         items: {
@@ -115,12 +128,14 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
               nameSnapshot: item1.name,
               priceCentsSnapshot: item1.priceCents,
               quantity: 1,
+              servedQuantity: 1,
             },
             {
               menuItemId: item2.id,
               nameSnapshot: item2.name,
               priceCentsSnapshot: item2.priceCents,
               quantity: 2,
+              servedQuantity: 2,
             },
           ],
         },
@@ -137,7 +152,7 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
         idempotencyKey: nanoid(),
         customerName: "Bob",
         orderType: "DINE_IN",
-        status: "NEW",
+        status: "COMPLETED",
         subtotalCents: 35000,
         totalCents: 35000,
         items: {
@@ -147,6 +162,7 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
               nameSnapshot: item1.name,
               priceCentsSnapshot: item1.priceCents,
               quantity: 1,
+              servedQuantity: 1,
             },
           ],
         },
@@ -163,7 +179,7 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
         idempotencyKey: nanoid(),
         customerName: "Alice",
         orderType: "DINE_IN",
-        status: "NEW",
+        status: "COMPLETED",
         subtotalCents: 12000,
         totalCents: 12000,
         items: {
@@ -173,6 +189,7 @@ describe("Shared Table Tab & Multi-Guest Ordering Integrity", () => {
               nameSnapshot: item2.name,
               priceCentsSnapshot: item2.priceCents,
               quantity: 2,
+              servedQuantity: 2,
             },
           ],
         },
