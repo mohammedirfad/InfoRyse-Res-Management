@@ -177,6 +177,7 @@ export default function MarketingLanding() {
           </nav>
 
           <div className="hidden items-center gap-2 md:flex">
+            <Link href="/admin/login" className="rounded-full px-4 py-2.5 text-sm font-bold text-[#123326] transition-colors hover:bg-[#123326]/[0.06]">Sign in</Link>
             <Link href="#contact" className="group inline-flex items-center gap-2 rounded-full bg-[#123326] px-5 py-2.5 text-sm font-bold text-white shadow-[0_8px_24px_rgba(18,51,38,.18)] transition-all hover:-translate-y-0.5 hover:bg-[#194632]">
               Talk to our team <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
             </Link>
@@ -192,6 +193,7 @@ export default function MarketingLanding() {
               <Link onClick={closeMenu} className="rounded-xl px-3 py-3 text-sm font-semibold hover:bg-white" href="#about">About</Link>
               <Link onClick={closeMenu} className="rounded-xl px-3 py-3 text-sm font-semibold hover:bg-white" href="#how-it-works">How it works</Link>
               <Link onClick={closeMenu} className="rounded-xl px-3 py-3 text-sm font-semibold hover:bg-white" href="#contact">Contact</Link>
+              <Link onClick={closeMenu} className="mt-2 rounded-xl border border-[#123326]/15 px-4 py-3 text-center text-sm font-bold text-[#123326] hover:bg-white" href="/admin/login">Sign in</Link>
               <Link onClick={closeMenu} className="mt-2 rounded-xl bg-[#123326] px-4 py-3 text-center text-sm font-bold text-white" href="#contact">Talk to our team</Link>
             </div>
           </nav>
@@ -353,19 +355,19 @@ export default function MarketingLanding() {
           <div className="scroll-reveal relative overflow-hidden rounded-[2rem] border border-white/10 bg-gradient-to-br from-[#173c2c] via-[#123326] to-[#0d261b] p-6 sm:p-10 lg:p-14">
             <div aria-hidden="true" className="absolute -right-20 -top-24 h-72 w-72 rounded-full bg-[#f0bd48]/10 blur-3xl" />
             <div className="relative grid gap-10 lg:grid-cols-[1fr_.82fr] lg:items-end">
-              <div>
-                <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.17em] text-[#f2c14f]"><ShieldCheck className="h-3.5 w-3.5" /> Let’s get your restaurant ready</span>
-                <h2 className="mt-5 max-w-2xl font-display text-3xl font-extrabold leading-tight tracking-[-0.05em] sm:text-5xl">Let’s make your next service run smoother.</h2>
-                <p className="mt-4 max-w-xl text-sm leading-7 text-white/65 sm:text-base">Talk to our team about your restaurant. We’ll help you through account setup, menu onboarding, and launch.</p>
+              <div className="min-w-0">
+                <span className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[10px] font-extrabold uppercase leading-4 tracking-[0.12em] text-[#f2c14f] sm:tracking-[0.17em]"><ShieldCheck className="h-3.5 w-3.5 shrink-0" /> Let’s get your restaurant ready</span>
+                <h2 className="mt-5 w-full max-w-2xl break-words font-display text-[clamp(1.65rem,8vw,3rem)] font-extrabold leading-[1.08] tracking-[-0.045em] text-pretty sm:text-5xl">Let’s make your next service run smoother.</h2>
+                <p className="mt-4 max-w-xl break-words text-sm leading-7 text-white/65 sm:text-base">Talk to our team about your restaurant. We’ll help you through account setup, menu onboarding, and launch.</p>
               </div>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-                <a href="tel:+918073003070" className="group flex items-center gap-3 rounded-2xl border border-white/12 bg-white/[0.07] p-4 transition-all hover:-translate-y-0.5 hover:bg-white/[0.11]">
+                <a href="tel:+918073003070" className="group flex min-w-0 items-center gap-3 rounded-2xl border border-white/12 bg-white/[0.07] p-4 transition-all hover:-translate-y-0.5 hover:bg-white/[0.11]">
                   <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#f2c14f] text-[#123326]"><Headset className="h-5 w-5" /></span>
-                  <span className="min-w-0 flex-1"><span className="block text-[10px] font-bold uppercase tracking-wider text-white/50">Call our team</span><span className="mt-1 block text-sm font-extrabold text-white">80730 03070</span></span><ArrowRight className="h-4 w-4 text-white/50 transition-transform group-hover:translate-x-1" />
+                  <span className="min-w-0 flex-1"><span className="block text-[10px] font-bold uppercase tracking-wider text-white/50">Call our team</span><span className="mt-1 block break-words text-sm font-extrabold text-white">+91 80730 03070</span></span><ArrowRight className="h-4 w-4 shrink-0 text-white/50 transition-transform group-hover:translate-x-1" />
                 </a>
-                <a href="#contact-form" className="group flex items-center gap-3 rounded-2xl border border-white/12 bg-white/[0.07] p-4 transition-all hover:-translate-y-0.5 hover:bg-white/[0.11]">
+                <a href="#contact-form" className="group flex min-w-0 items-center gap-3 rounded-2xl border border-white/12 bg-white/[0.07] p-4 transition-all hover:-translate-y-0.5 hover:bg-white/[0.11]">
                   <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-[#f2c14f]"><Mail className="h-5 w-5" /></span>
-                  <span className="min-w-0 flex-1"><span className="block text-[10px] font-bold uppercase tracking-wider text-white/50">Write to our team</span><span className="mt-1 block truncate text-sm font-extrabold text-white">superadmin@inforyse.com</span></span><ArrowRight className="h-4 w-4 text-white/50 transition-transform group-hover:translate-x-1" />
+                  <span className="min-w-0 flex-1"><span className="block text-[10px] font-bold uppercase tracking-wider text-white/50">Write to our team</span><span className="mt-1 block break-all text-xs font-extrabold leading-5 text-white sm:text-sm">superadmin@inforyse.com</span></span><ArrowRight className="h-4 w-4 shrink-0 text-white/50 transition-transform group-hover:translate-x-1" />
                 </a>
               </div>
             </div>
@@ -397,7 +399,7 @@ export default function MarketingLanding() {
           <Link href="#home" className="flex items-center gap-2 text-sm font-black tracking-tight text-white"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-[#f2c14f]"><UtensilsCrossed className="h-4 w-4" /></span>InfoRyse</Link>
           <p className="text-xs">Restaurant ordering and operations, connected.</p>
           <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs font-semibold">
-            <a className="transition-colors hover:text-white" href="tel:+918073003070">Call</a>
+            <a className="transition-colors hover:text-white" href="tel:+918073003070">+91 80730 03070</a>
             <a className="transition-colors hover:text-white" href="#contact-form">Send a message</a>
           </div>
         </div>
