@@ -6,7 +6,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatRupees(cents: number) {
-  return `₹${(cents / 100).toFixed(0)}`;
+  return `₹${(cents / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
 export function formatDate(date: string | Date) {

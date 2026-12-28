@@ -1,3 +1,4 @@
+import { orderOptionFields, priceSelections } from "@/lib/menuPricing";
 import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -17,7 +18,7 @@ const BodySchema = z.object({
   deliveryLatitude: z.number().min(-90).max(90).optional().nullable(),
   deliveryLongitude: z.number().min(-180).max(180).optional().nullable(),
   website: z.string().max(0).optional(),
-  items: z.array(z.object({ menuItemId: z.string().uuid(), quantity: z.number().int().min(1).max(20) })).min(1).max(50),
+  items: z.array(z.object({ ...orderOptionFields, menuItemId: z.string().uuid(), quantity: z.number().int().min(1).max(20) })).min(1).max(50),
 })
   .refine((body) => (body.deliveryLatitude == null) === (body.deliveryLongitude == null), "Location pin must include both coordinates.")
   .refine((body) => body.deliveryAddress.length >= 8, "Enter the complete delivery address, including house or flat, street, area and a landmark.");
@@ -64,14 +65,12 @@ export async function POST(request: Request) {
     }
 
     const menuItems = await db.menuItem.findMany({
-      where: { id: { in: body.items.map((item) => item.menuItemId) }, restaurantId: restaurant.id, deletedAt: null, isAvailable: true, category: { isActive: true, deletedAt: null } },
-      select: { id: true, name: true, priceCents: true },
+      where: { id: { in: body.items.map((item) => item.menuItemId) }, restaurantId: restaurant.id, deletedAt: null, isAvailable: true, category: { restaurantId: restaurant.id, isActive: true, deletedAt: null } },
+      select: { id: true, name: true, priceCents: true, isAvailable: true, sizes: true, isCombo: true },
     });
-    if (menuItems.length !== new Set(body.items.map((item) => item.menuItemId)).size) {
-      return Response.json({ error: "One or more items are unavailable. Refresh the menu and try again." }, { status: 409 });
-    }
-    const menuItemById = new Map(menuItems.map((item) => [item.id, item]));
-    const subtotalCents = body.items.reduce((sum, line) => sum + menuItemById.get(line.menuItemId)!.priceCents * line.quantity, 0);
+    const priced = priceSelections(menuItems, body.items);
+    if ("error" in priced) return Response.json({ error: priced.error }, { status: 409 });
+    const { subtotalCents } = priced;
     const discountPercent = restaurant.discountActive ? restaurant.discountPercent ?? 0 : 0;
     const totalCents = Math.max(0, subtotalCents - Math.round(subtotalCents * discountPercent / 100));
     const trackingToken = randomBytes(32).toString("base64url");
@@ -95,10 +94,7 @@ export async function POST(request: Request) {
           subtotalCents,
           totalCents,
           idempotencyKey: body.idempotencyKey,
-          items: { create: body.items.map((line) => {
-            const item = menuItemById.get(line.menuItemId)!;
-            return { menuItemId: item.id, nameSnapshot: item.name, priceCentsSnapshot: item.priceCents, quantity: line.quantity };
-          }) },
+          items: { create: priced.lines },
           statusHistory: { create: { status: "NEW" } },
           deliveryStatusHistory: { create: { status: "AWAITING_CONFIRMATION" } },
         },

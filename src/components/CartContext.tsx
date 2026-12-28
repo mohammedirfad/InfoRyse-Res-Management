@@ -2,7 +2,9 @@
 
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 
-export type MenuItem = {
+import type { MenuOptions } from "@/lib/menuOptions";
+
+export type MenuItem = MenuOptions & {
   id: string;
   name: string;
   description?: string | null;
@@ -118,7 +120,7 @@ export function CartProvider({
       const existing = prev.find((l) => l.item.id === item.id);
       if (existing)
         return prev.map((l) =>
-          l.item.id === item.id ? { ...l, quantity: l.quantity + 1 } : l
+          l.item.id === item.id ? { ...l, quantity: Math.min(20, l.quantity + 1) } : l
         );
       return [...prev, { item, quantity: 1 }];
     });
@@ -129,7 +131,7 @@ export function CartProvider({
   const setQuantity = (itemId: string, qty: number) => {
     if (qty <= 0) return removeItem(itemId);
     setLines((prev) =>
-      prev.map((l) => (l.item.id === itemId ? { ...l, quantity: qty } : l))
+      prev.map((l) => (l.item.id === itemId ? { ...l, quantity: Math.min(20, qty) } : l))
     );
   };
 
@@ -196,7 +198,7 @@ export function useCart() {
 }
 
 export function formatRupees(cents: number) {
-  return `₹${(cents / 100).toFixed(0)}`;
+  return `₹${(cents / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
 /* ── Confirmed Orders Storage & Expiration Helpers ───────────────────────── */

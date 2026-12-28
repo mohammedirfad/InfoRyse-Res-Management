@@ -1,4 +1,5 @@
 "use client";
+import { orderLine } from "@/lib/menuOptions";
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
@@ -169,7 +170,7 @@ export default function CheckoutPage({ params }: { params: { slug: string; qrTok
       notes: note || undefined,
       orderType,
       paymentMethod: payment,
-      items: lines.map((l) => ({ menuItemId: l.item.id, quantity: l.quantity })),
+      items: lines.map((l) => orderLine(l.item.id, l.quantity, l.item.priceCents)),
     });
 
     // The server deduplicates on `idempotencyKey`, so a retry is always safe.

@@ -20,7 +20,11 @@ import {
 } from "lucide-react";
 import { getDishImageUrl } from "@/lib/dishImages";
 
-type FoodItem = {
+import { ComboPhotos } from "@/components/ComboPhotos";
+import { formatRupees } from "@/components/CartContext";
+import type { MenuOptions } from "@/lib/menuOptions";
+
+type FoodItem = MenuOptions & {
   id: string;
   name: string;
   priceCents: number;
@@ -51,14 +55,13 @@ interface LandingProps {
   discountPercent?: number;
   discountName?:   string;
   deliveryMode?:   boolean;
+  onDish: (id: string) => void;
   onEnterMenu:     () => void;
   onOpenCart?:     () => void;
   onOpenAssist?:   () => void;
 }
 
-function formatRupees(c: number) {
-  return `₹${(c / 100).toFixed(0)}`;
-}
+
 
 export function LandingPage({
   restaurantName,
@@ -78,6 +81,7 @@ export function LandingPage({
   discountPercent,
   discountName,
   deliveryMode = false,
+  onDish,
   onEnterMenu,
   onOpenCart,
   onOpenAssist,
@@ -93,7 +97,7 @@ export function LandingPage({
   const displayItems = featuredItems.length > 0 ? featuredItems.slice(0, 6) : [];
   const highlightItems = featuredItems.slice(0, 4);
   const itemBadge = (item: FoodItem) =>
-    item.isBestseller ? "Bestseller" :
+    item.isCombo ? "Combo" : item.isBestseller ? "Bestseller" :
     item.isPopular ? "Popular" :
     item.isChefsPick ? "Chef's Pick" :
     item.isTodaySpecial ? "Today's Special" : "Guest favourite";
@@ -257,13 +261,13 @@ export function LandingPage({
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.6, delay: 0.3 }}
-              onClick={onEnterMenu}
+              onClick={() => onDish(currentItem.id)}
               className="relative w-full rounded-3xl p-3.5 bg-white/[0.08] backdrop-blur-2xl border border-white/15 shadow-[0_16px_45px_rgba(0,0,0,0.6)] cursor-pointer group hover:border-amber-400/50 transition-all mb-4"
             >
               <div className="flex items-center gap-3.5">
                 {/* Food Image with Veg Badge & Zoom on hover */}
                 <div className="relative w-20 h-20 rounded-2xl overflow-hidden bg-black/50 flex-shrink-0 border border-white/15">
-                  <motion.img
+                  {currentItem.isCombo && currentItem.comboImageUrl ? <ComboPhotos item={currentItem}/> : <motion.img
                     key={currentItem.id}
                     initial={{ opacity: 0, scale: 1.1 }}
                     animate={{ opacity: 1, scale: 1 }}
@@ -271,7 +275,7 @@ export function LandingPage({
                     src={getDishImageUrl(currentItem.name, currentItem.categoryName, currentItem.imageUrl)}
                     alt={currentItem.name}
                     className="w-full h-full object-cover group-hover:scale-115 transition-transform duration-500"
-                  />
+                  />}
 
                   {/* Veg/Non-Veg Dot */}
                   <div className="absolute top-1.5 left-1.5 bg-black/70 backdrop-blur-xs p-1 rounded-md">
@@ -294,7 +298,7 @@ export function LandingPage({
                   <div className="flex items-center gap-1.5 mb-1">
                     <span className="text-[10px] font-black text-amber-300 uppercase tracking-widest flex items-center gap-1">
                       <Flame className="w-3 h-3 text-amber-400 fill-amber-400" />
-                      {"Chef's Special"}
+                      {currentItem.isCombo ? "Combo offer" : "Chef's Special"}
                     </span>
                   </div>
 
@@ -304,10 +308,10 @@ export function LandingPage({
 
                   <div className="flex items-center justify-between mt-1.5">
                     <span className="text-amber-400 font-black text-sm">
-                      {formatRupees(currentItem.priceCents)}
+                      {(currentItem.sizes?.length ?? 0) > 1 ? "From " : ""}{formatRupees(currentItem.priceCents)}
                     </span>
                     <span className="text-white/50 text-[11px] group-hover:text-amber-300 flex items-center gap-0.5 transition-colors font-semibold">
-                      {"ADD"} +
+                      {currentItem.sizes?.length ? "Choose size" : "View dish"}
                     </span>
                   </div>
                 </div>
@@ -476,19 +480,19 @@ export function LandingPage({
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true }}
                 transition={{ duration: 0.5, delay: idx * 0.1 }}
-                onClick={onEnterMenu}
+                onClick={() => onDish(item.id)}
                 className="group relative rounded-3xl overflow-hidden bg-white/[0.05] border border-white/10 p-2.5 cursor-pointer hover:border-amber-400/40 transition-all shadow-lg"
               >
                 {/* Image Container with Zoom effect */}
                 <div className="relative aspect-square w-full rounded-2xl overflow-hidden bg-black/60 mb-2.5">
-                  <Image
+                  {item.isCombo && item.comboImageUrl ? <ComboPhotos item={item}/> : <Image
                     src={getDishImageUrl(item.name, item.categoryName, item.imageUrl)}
                     alt={item.name}
                     fill
                     unoptimized
                     sizes="(max-width: 640px) 50vw, 33vw"
                     className="object-cover group-hover:scale-115 transition-transform duration-700 ease-out"
-                  />
+                  />}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
 
                   {/* Top Badge */}

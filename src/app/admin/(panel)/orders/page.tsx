@@ -1,4 +1,5 @@
 "use client";
+import { orderLine, lineId } from "@/lib/menuOptions";
 
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import {
@@ -15,7 +16,7 @@ import OrderArrivalToast from "@/components/OrderArrivalToast";
 import VeerPrinterSetupButton from "@/components/VeerPrinterSetupButton";
 import { printKotTicket } from "@/lib/kotPrint";
 
-type OrderItem = { id: string; menuItemId: string | null; nameSnapshot: string; priceCentsSnapshot: number; quantity: number; servedQuantity: number; cancelledQuantity: number };
+type OrderItem = { id: string; sizeKey?: string | null; menuItemId: string | null; nameSnapshot: string; priceCentsSnapshot: number; quantity: number; servedQuantity: number; cancelledQuantity: number };
 type MenuCategory = { id: string; name: string };
 type PickerLine = { itemId: string; qty: number; name: string; price: number };
 type Order = {
@@ -533,7 +534,7 @@ export default function OrdersPage() {
         body: JSON.stringify({
           ...manualForm,
           tableId: manualForm.tableId || undefined,
-          items: manualLines.map((l) => ({ menuItemId: l.itemId, quantity: l.qty })),
+          items: manualLines.map((l) => orderLine(l.itemId, l.qty, l.price)),
         }),
       });
       const data = await res.json();
@@ -559,7 +560,7 @@ export default function OrdersPage() {
 
   function beginEdit(order: Order) {
     setEditCustomerName(order.customerName ?? ""); setEditCustomerPhone(order.customerPhone ?? ""); setEditNotes(order.notes ?? "");
-    setEditLines(order.items.flatMap((item) => item.menuItemId ? [{ itemId: item.menuItemId, qty: item.quantity, name: item.nameSnapshot, price: item.priceCentsSnapshot }] : []));
+    setEditLines(order.items.flatMap((item) => item.menuItemId ? [{ itemId: lineId(item.menuItemId, item.sizeKey), qty: item.quantity, name: item.nameSnapshot, price: item.priceCentsSnapshot }] : []));
     setEditError(null); setEditingOrder(true); setPickerTarget("edit");
     Promise.all([fetch("/api/admin/menu-items?page=1&limit=30").then((r) => r.json()), fetch("/api/admin/categories").then((r) => r.json())]).then(([m, c]) => { setMenuItems(m.items ?? []); setCategories(c.categories ?? []); });
   }
@@ -567,7 +568,7 @@ export default function OrdersPage() {
     if (!selected || editLines.length === 0) return setEditError("Add at least one menu item.");
     setUpdatingId(selected.id); setEditError(null);
     try {
-      const response = await fetch(`/api/admin/orders/${selected.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ customerName: editCustomerName, customerPhone: editCustomerPhone, notes: editNotes, items: editLines.map((line) => ({ menuItemId: line.itemId, quantity: line.qty })) }) });
+      const response = await fetch(`/api/admin/orders/${selected.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ customerName: editCustomerName, customerPhone: editCustomerPhone, notes: editNotes, items: editLines.map((line) => orderLine(line.itemId, line.qty, line.price)) }) });
       const data = await response.json();
       if (!response.ok) return setEditError(data.error ?? "Could not update order.");
       setEditingOrder(false); invalidateCache("admin:/api/admin/orders"); await load();

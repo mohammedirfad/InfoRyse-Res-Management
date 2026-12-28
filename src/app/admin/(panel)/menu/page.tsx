@@ -4,23 +4,29 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { LayoutGrid, List, Plus, Search, X, Pencil, Trash2, Star, Flame, ChefHat, Sparkles } from "lucide-react";
 import { formatRupees } from "@/lib/utils";
+import MenuSizeEditor, { type SizeDraft } from "@/components/MenuSizeEditor";
+import { ComboPhotos } from "@/components/ComboPhotos";
+import { sizeLabel, type MenuOptions } from "@/lib/menuOptions";
+import { sizesSchema } from "@/lib/menuPricing";
 import ImageUpload from "@/components/ImageUpload";
 import { fetchJsonCached, invalidateCache, peekCache } from "@/lib/cachedFetch";
 
 type Category = { id: string; name: string };
-type MenuItem = {
+type MenuItem = MenuOptions & {
   id: string; name: string; description?: string; priceCents: number;
   isAvailable: boolean; isVeg: boolean; category: Category; imageUrl?: string;
   isBestseller?: boolean; isPopular?: boolean; isChefsPick?: boolean; isTodaySpecial?: boolean;
 };
 
 type EditForm = {
+  sizes: SizeDraft[]; isCombo: boolean; comboImageUrl: string;
   name: string; price: string; categoryId: string; isVeg: boolean; description: string;
   isAvailable: boolean; isBestseller: boolean; isPopular: boolean; isChefsPick: boolean;
   isTodaySpecial: boolean; imageUrl: string;
 };
 
 const BLANK_FORM: EditForm = {
+  sizes: [], isCombo: false, comboImageUrl: "",
   name: "", price: "", categoryId: "", isVeg: true, description: "",
   isAvailable: true, isBestseller: false, isPopular: false, isChefsPick: false,
   isTodaySpecial: false, imageUrl: "",
@@ -166,6 +172,10 @@ export default function MenuManagementPage() {
     setEditItem(item);
     setSaveError(null);
     setForm({
+      sizes: (item.sizes ?? []).map(size => ({
+        amount: String(size.amount), unit: size.unit, label: size.label ?? "", price: String(size.priceCents / 100),
+      })),
+      isCombo: !!item.isCombo, comboImageUrl: item.comboImageUrl ?? "",
       name: item.name, price: (item.priceCents / 100).toString(),
       categoryId: item.category.id, isVeg: item.isVeg, description: item.description ?? "",
       isAvailable: item.isAvailable, isBestseller: item.isBestseller ?? false,
@@ -189,8 +199,21 @@ export default function MenuManagementPage() {
       setSaveError("Item name is required.");
       return;
     }
+    const validPrice = (price: string) => /^\d+(\.\d{1,2})?$/.test(price.trim());
+    if (form.sizes.some(row => !validPrice(row.price))) {
+      setSaveError("Enter a price for every size, with up to two decimal places.");
+      return;
+    }
+    const parsed = sizesSchema.safeParse(form.sizes.map(row => ({
+      label: row.label.trim(), amount: Number(row.amount), unit: row.unit, priceCents: Math.round(Number(row.price) * 100),
+    })));
+    if (!parsed.success) {
+      setSaveError(parsed.error.issues[0].message);
+      return;
+    }
+    const sizes = parsed.data;
     const parsedPrice = Number(form.price);
-    if (isNaN(parsedPrice) || parsedPrice < 0) {
+    if (!sizes.length && !validPrice(form.price)) {
       setSaveError("Please enter a valid price (₹).");
       return;
     }
@@ -203,7 +226,8 @@ export default function MenuManagementPage() {
     try {
       const body = {
         name: form.name.trim(),
-        priceCents: Math.round(parsedPrice * 100),
+        priceCents: sizes.length ? Math.min(...sizes.map(row => row.priceCents)) : Math.round(parsedPrice * 100),
+        sizes, isCombo: form.isCombo, comboImageUrl: form.isCombo ? form.comboImageUrl || null : null,
         categoryId: form.categoryId,
         isVeg: form.isVeg,
         description: form.description.trim() || null,
@@ -436,9 +460,10 @@ export default function MenuManagementPage() {
                     {/* Item image */}
                     <div className="relative h-36 bg-gradient-to-br from-gray-100 to-gray-200 rounded-t-2xl overflow-hidden flex items-center justify-center">
                       <span className="text-4xl">{catEmoji(item.category.name)}</span>
-                      {item.imageUrl && <Image src={item.imageUrl} alt={item.name} fill unoptimized sizes="(max-width: 768px) 50vw, 25vw" className="object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+                      {item.isCombo && item.comboImageUrl ? <ComboPhotos item={item}/> : item.imageUrl && <Image src={item.imageUrl} alt={item.name} fill unoptimized sizes="(max-width: 768px) 50vw, 25vw" className="object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
                       {/* Badges */}
-                      <div className="absolute top-2 left-2 flex gap-1">
+                      <div className="absolute top-2 left-2 right-2 flex flex-wrap gap-1">
+                        {item.isCombo && <span className="badge bg-emerald-950 text-amber-300 text-[10px]">Combo</span>}
                         {item.isBestseller && <span className="badge bg-amber-500 text-white text-[10px]"><Star className="h-2.5 w-2.5" />Bestseller</span>}
                         {item.isPopular   && <span className="badge bg-red-500 text-white text-[10px]"><Flame className="h-2.5 w-2.5" />Popular</span>}
                         {item.isChefsPick && <span className="badge bg-blue-500 text-white text-[10px]"><ChefHat className="h-2.5 w-2.5" />Chef's Pick</span>}
@@ -448,15 +473,16 @@ export default function MenuManagementPage() {
                     <div className="p-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="font-semibold text-gray-900 text-sm leading-tight truncate">{item.name}</p>
+                          <p className="font-semibold text-gray-900 text-sm leading-tight break-words">{item.name}</p>
                           <p className="text-xs text-gray-400 mt-0.5">{item.category.name}</p>
                         </div>
                         <div className={`h-4 w-4 rounded-sm border-2 flex-shrink-0 mt-0.5 flex items-center justify-center ${item.isVeg ? "border-green-600" : "border-red-600"}`}>
                           <div className={`h-2 w-2 rounded-full ${item.isVeg ? "bg-green-600" : "bg-red-600"}`} />
                         </div>
                       </div>
-                      <div className="flex items-center justify-between mt-2">
-                        <span className="font-bold text-gray-900">{formatRupees(item.priceCents)}</span>
+                      {!!item.sizes?.length && <p className="mt-1 text-xs text-emerald-800">{item.sizes.map(sizeLabel).join(" · ")}</p>}
+                      <div className="flex flex-wrap items-center justify-between mt-2">
+                        <span className="font-bold text-gray-900">{(item.sizes?.length ?? 0) > 1 && "From "}{formatRupees(item.priceCents)}</span>
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleAvail(item); }}
                           className={`text-xs rounded-full px-2.5 py-0.5 font-medium ${item.isAvailable ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}
@@ -483,17 +509,18 @@ export default function MenuManagementPage() {
                           <div className="flex items-center gap-3">
                             <span className="relative h-9 w-9 rounded-xl overflow-hidden flex-shrink-0 border border-black/5 bg-gray-100 flex items-center justify-center text-sm">
                               <span>{catEmoji(item.category.name)}</span>
-                              {item.imageUrl && <Image src={item.imageUrl} alt="" fill unoptimized sizes="36px" className="object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+                              {item.isCombo && item.comboImageUrl ? <ComboPhotos item={item}/> : item.imageUrl && <Image src={item.imageUrl} alt="" fill unoptimized sizes="36px" className="object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
                             </span>
                             <div className={`h-3.5 w-3.5 rounded-sm border-2 flex-shrink-0 ${item.isVeg ? "border-green-600" : "border-red-600"}`} />
                             <div>
-                              <p className="font-medium text-gray-900">{item.name}</p>
+                              <p className="font-medium text-gray-900">{item.isCombo && <span className="mr-1 rounded bg-amber-100 px-1 text-xs text-amber-900">Combo</span>}{item.name}</p>
+                              {!!item.sizes?.length && <p className="text-xs text-emerald-800">{item.sizes.map(sizeLabel).join(" · ")}</p>}
                               {item.isBestseller && <span className="text-xs text-amber-600">★ Bestseller</span>}
                             </div>
                           </div>
                         </td>
                         <td className="text-gray-500">{item.category.name}</td>
-                        <td className="font-semibold">{formatRupees(item.priceCents)}</td>
+                        <td className="font-semibold">{(item.sizes?.length ?? 0) > 1 && "From "}{formatRupees(item.priceCents)}</td>
                         <td>
                           <span className={`badge ${item.isAvailable ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
                             {item.isAvailable ? "Available" : "Unavailable"}
@@ -529,24 +556,31 @@ export default function MenuManagementPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
-            {/* Image upload */}
-            <ImageUpload
-              value={form.imageUrl}
-              onChange={url => setForm(f => ({ ...f, imageUrl: url }))}
-              folder="menu-items"
-              label="Upload dish photo"
-              hint="Recommended: 800×800px · JPEG/PNG/WebP · Max 5MB"
-              aspectRatio="square"
-            />
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+              <span><strong className="block text-sm text-amber-950">Combo offer</strong>
+                <span className="text-xs text-amber-900">Bundle dishes at one price and show a Combo badge.</span>
+              </span>
+              <input type="checkbox" checked={form.isCombo} className="h-5 w-5 shrink-0 accent-emerald-900"
+                onChange={e => setForm({ ...form, isCombo: e.target.checked })} />
+            </label>
+            <div className={form.isCombo ? "relative grid grid-cols-2 gap-3" : ""}>
+              <ImageUpload value={form.imageUrl} onChange={url => setForm(f => ({ ...f, imageUrl: url }))}
+                label={form.isCombo ? "Main photo" : "Upload dish photo"} hint="JPEG, PNG or WebP" aspectRatio={form.isCombo ? "square" : "landscape"}/>
+              {form.isCombo && <>
+                <span aria-hidden className="pointer-events-none absolute left-1/2 top-1/2 z-10 grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white bg-amber-400 font-bold">+</span>
+                <ImageUpload value={form.comboImageUrl} onChange={url => setForm(f => ({ ...f, comboImageUrl: url }))}
+                  label="Second photo" hint="Optional" />
+              </>}
+            </div>
 
             <div className="space-y-3">
               <div>
                 <label className="text-xs font-medium text-gray-600 mb-1 block">Item Name *</label>
-                <input className="input" placeholder="e.g. Truffle Mushroom Pasta" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                <input className="input" placeholder={form.isCombo ? "Burger + fries + cold drink" : "e.g. Truffle Mushroom Pasta"} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
               </div>
               <div>
-                <label className="text-xs font-medium text-gray-600 mb-1 block">Description</label>
-                <textarea className="input resize-none" rows={2} placeholder="Short description..." value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+                <label className="text-xs font-medium text-gray-600 mb-1 block">{form.isCombo ? "What’s included" : "Description"}</label>
+                <textarea className="input resize-none" rows={2} placeholder={form.isCombo ? "1 burger, fries and a 250 ml drink" : "Short description..."} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
                 <p className="text-right text-[10px] text-gray-300 mt-0.5">{form.description.length}/300</p>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -556,11 +590,12 @@ export default function MenuManagementPage() {
                     {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                 </div>
-                <div>
+                {form.sizes.length ? <div className="self-end rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">Priced by size</div> : <div>
                   <label className="text-xs font-medium text-gray-600 mb-1 block">Price (₹) *</label>
                   <input className="input" type="number" placeholder="0.00" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
-                </div>
+                </div>}
               </div>
+              <MenuSizeEditor rows={form.sizes} price={form.price} onChange={sizes => setForm(f => ({ ...f, sizes }))}/>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-gray-600 mb-1 block">Type</label>

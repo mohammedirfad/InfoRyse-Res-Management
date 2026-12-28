@@ -1,3 +1,4 @@
+import { orderOptionFields, priceSelections } from "@/lib/menuPricing";
 import { randomUUID } from "node:crypto";
 import type { Order, OrderItem } from "@prisma/client";
 import { z } from "zod";
@@ -21,7 +22,7 @@ const BodySchema = z.object({
   orderType:       z.enum(["DINE_IN", "TAKEAWAY"]).optional(),
   paymentMethod:   z.enum(["PAY_AT_RESTAURANT", "UPI", "CARD", "WALLET"]).optional(),
   items: z.array(z.object({
-    menuItemId: z.string().uuid(),
+    ...orderOptionFields, menuItemId: z.string().uuid(),
     quantity:   z.number().int().min(1).max(20),
   })).min(1).max(50),
 });
@@ -125,25 +126,12 @@ export async function POST(req: Request) {
     //    client sends. Reject anything unavailable, deleted, or from a
     //    different restaurant than the one resolved above.
     const dbItems = await db.menuItem.findMany({
-      where: { id: { in: body.items.map(line => line.menuItemId) }, restaurantId: restaurant.id, deletedAt: null },
-      select: { id: true, name: true, priceCents: true, isAvailable: true },
+      where: { id: { in: body.items.map(line => line.menuItemId) }, restaurantId: restaurant.id, deletedAt: null, category: { restaurantId: restaurant.id, isActive: true, deletedAt: null } },
+      select: { id: true, name: true, priceCents: true, isAvailable: true, sizes: true, isCombo: true },
     });
-    const dbItemById = new Map(dbItems.map((i) => [i.id, i]));
-
-    for (const line of body.items) {
-      const dbItem = dbItemById.get(line.menuItemId);
-      if (!dbItem || !dbItem.isAvailable) {
-        return Response.json(
-          { error: `An item in your cart is no longer available. Please refresh the menu.` },
-          { status: 409 }
-        );
-      }
-    }
-
-    const subtotalCents = body.items.reduce((sum, line) => {
-      const dbItem = dbItemById.get(line.menuItemId)!;
-      return sum + dbItem.priceCents * line.quantity;
-    }, 0);
+    const priced = priceSelections(dbItems, body.items);
+    if ("error" in priced) return Response.json({ error: priced.error }, { status: 409 });
+    const { subtotalCents } = priced;
     itemValidationMs = performance.now() - validationStartedAt;
 
     // 7) The database sequence supplies orderNumber as part of the INSERT,
@@ -161,11 +149,7 @@ export async function POST(req: Request) {
           // One database round trip for the ticket, all lines, history and
           // occupancy update. Keep the table lock in a separate statement so
           // sessions committed while waiting for the lock are visible.
-          const lines = body.items.map(line => {
-            const item = dbItemById.get(line.menuItemId)!;
-            return { id: randomUUID(), menuItemId: item.id, nameSnapshot: item.name,
-              priceCentsSnapshot: item.priceCents, quantity: line.quantity };
-          });
+          const lines = priced.lines.map(line => ({ ...line, id: randomUUID() }));
           const totalCents = restaurant.discountActive && (restaurant.discountPercent ?? 0) > 0
             ? Math.max(0, subtotalCents - Math.round(subtotalCents * ((restaurant.discountPercent ?? 0) / 100)))
             : subtotalCents;
@@ -181,10 +165,10 @@ export async function POST(req: Request) {
                 'NEW', ${subtotalCents}, ${totalCents}, ${body.idempotencyKey})
               RETURNING *
             ), lines AS (
-              INSERT INTO "OrderItem" (id, "orderId", "menuItemId", "nameSnapshot", "priceCentsSnapshot", quantity)
-              SELECT l.id, t.id, l."menuItemId", l."nameSnapshot", l."priceCentsSnapshot", l.quantity
+              INSERT INTO "OrderItem" (id, "orderId", "menuItemId", "sizeKey", "nameSnapshot", "priceCentsSnapshot", quantity)
+              SELECT l.id, t.id, l."menuItemId", l."sizeKey", l."nameSnapshot", l."priceCentsSnapshot", l.quantity
               FROM ticket t CROSS JOIN jsonb_to_recordset(${JSON.stringify(lines)}::jsonb)
-                AS l(id text, "menuItemId" text, "nameSnapshot" text, "priceCentsSnapshot" int, quantity int)
+                AS l(id text, "menuItemId" text, "sizeKey" text, "nameSnapshot" text, "priceCentsSnapshot" int, quantity int)
               RETURNING *
             ), history AS (
               INSERT INTO "OrderStatusHistory" (id, "orderId", status)

@@ -163,6 +163,9 @@ model MenuItem {
   name         String
   description  String?
   priceCents   Int      // store money as integer (paise)
+  sizes        Json     @default("[]")
+  isCombo      Boolean  @default(false)
+  comboImageUrl String?
   imageUrl     String?
   isVeg        Boolean  @default(true)
   isAvailable  Boolean  @default(true)
@@ -315,6 +318,7 @@ model OrderItem {
   orderId    String
   order      Order   @relation(fields: [orderId], references: [id])
   menuItemId String?
+  sizeKey    String?
   nameSnapshot  String // frozen at order time — never follows later menu edits
   priceCentsSnapshot Int
   quantity   Int

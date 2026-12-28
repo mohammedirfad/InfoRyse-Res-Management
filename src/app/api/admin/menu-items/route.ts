@@ -1,3 +1,4 @@
+import { menuOptionFields } from "@/lib/menuPricing";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireFastRestaurantUser, requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
@@ -42,9 +43,10 @@ export async function GET(request: Request) {
 }
 
 const BodySchema = z.object({
-  name:        z.string().min(1).max(100),
+  ...menuOptionFields,
+  name: z.string().trim().min(1).max(100),
   categoryId:  z.string().min(1),
-  priceCents:  z.number().int().min(0),
+  priceCents:  z.number().int().min(0).max(2147483647),
   description: z.string().max(1000).nullable().optional(),
   isVeg:       z.boolean().default(true),
   isAvailable: z.boolean().default(true).optional(),
@@ -59,16 +61,20 @@ export async function POST(req: Request) {
   try {
     const { restaurantId } = await requireRestaurantUser();
     const body = BodySchema.parse(await req.json());
+    if (body.sizes?.length) body.priceCents = Math.min(...body.sizes.map(size => size.priceCents));
 
     // Confirm the category actually belongs to THIS restaurant before
     // attaching an item to it — prevents cross-tenant category injection.
-    const category = await db.category.findFirst({ where: { id: body.categoryId, restaurantId } });
+    const category = await db.category.findFirst({ where: { id: body.categoryId, restaurantId, deletedAt: null } });
     if (!category) return Response.json({ error: "Invalid category" }, { status: 400 });
 
+    if (!body.isCombo) body.comboImageUrl = null;
+    if (body.comboImageUrl && !body.imageUrl) return Response.json({ error: "Add a main photo for the combo first." }, { status: 400 });
     const item = await db.menuItem.create({ data: { ...body, restaurantId } });
     invalidatePublicMenu(restaurantId);
     return Response.json({ item }, { status: 201 });
   } catch (err) {
+    if (err instanceof z.ZodError) return Response.json({ error: err.issues[0].message }, { status: 400 });
     return tenantErrorResponse(err);
   }
 }

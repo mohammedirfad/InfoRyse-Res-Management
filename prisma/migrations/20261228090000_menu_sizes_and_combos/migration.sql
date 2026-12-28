@@ -1,0 +1,6 @@
+ALTER TABLE "MenuItem"
+  ADD COLUMN "sizes" JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN "isCombo" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "comboImageUrl" TEXT;
+
+ALTER TABLE "OrderItem" ADD COLUMN "sizeKey" TEXT;

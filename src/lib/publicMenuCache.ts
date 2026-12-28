@@ -9,13 +9,16 @@ export function getPublicMenuCategories(restaurantId: string) {
       orderBy: { position: "asc" },
       include: {
         menuItems: {
-          where: { deletedAt: null },
+          where: { restaurantId, deletedAt: null },
           orderBy: { createdAt: "asc" },
           select: {
             id: true,
             name: true,
             description: true,
             priceCents: true,
+            sizes: true,
+            isCombo: true,
+            comboImageUrl: true,
             imageUrl: true,
             isVeg: true,
             isAvailable: true,
@@ -27,7 +30,7 @@ export function getPublicMenuCategories(restaurantId: string) {
         },
       },
     }),
-    ["public-menu-categories", restaurantId],
+    ["public-menu-categories-v2", restaurantId],
     { revalidate: 60, tags: [`public-menu:${restaurantId}`] }
   )();
 }

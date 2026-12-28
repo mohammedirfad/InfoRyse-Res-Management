@@ -10,6 +10,9 @@ import { useCart, formatRupees, type MenuItem } from "@/components/CartContext";
 import { getDishImageUrl } from "@/lib/dishImages";
 import { clearGuestTableSession, guestSessionQuery, saveGuestTableSession } from "@/lib/guestTableSession";
 import { requestTableBill } from "@/lib/guestBill";
+import { menuBadgeScore, menuSearchText, portion } from "@/lib/menuOptions";
+import PortionDialog from "@/components/PortionDialog";
+import { ComboPhotos } from "@/components/ComboPhotos";
 import GuestFeaturedCarousel from "@/components/GuestFeaturedCarousel";
 
 /* ── types ──────────────────────────────────────────────────────────────────── */
@@ -43,6 +46,7 @@ const catEmoji = (n: string) => {
 };
 
 function menuBadge(item: MenuItem) {
+  if (item.isCombo) return { label: "Combo", style: "bg-amber-300 text-emerald-950" };
   if (item.isBestseller) return { label: "Bestseller", style: "bg-amber-500 text-white" };
   if (item.isPopular) return { label: "Popular", style: "bg-rose-600 text-white" };
   if (item.isChefsPick) return { label: "Chef's Pick", style: "bg-sky-700 text-white" };
@@ -50,9 +54,6 @@ function menuBadge(item: MenuItem) {
   return null;
 }
 
-function menuBadgeScore(item: MenuItem) {
-  return Number(Boolean(item.isBestseller)) * 4 + Number(Boolean(item.isPopular)) * 3 + Number(Boolean(item.isChefsPick)) * 2 + Number(Boolean(item.isTodaySpecial));
-}
 
 const GRAD = [
   "from-orange-100 to-amber-200","from-rose-100 to-pink-200",
@@ -267,7 +268,7 @@ function ItemCard({
     >
       {/* Food Image with Floating Quantity Controller on Image */}
       <div className="relative w-full h-36 rounded-2xl overflow-hidden bg-gray-100 mb-2.5 flex-shrink-0">
-        {!imgErr ? (
+        {item.isCombo && item.comboImageUrl ? <ComboPhotos item={item}/> : !imgErr ? (
           <Image
             src={imageUrl}
             alt={item.name}
@@ -287,7 +288,7 @@ function ItemCard({
         <div className="absolute top-2 left-2 z-10 bg-white/95 backdrop-blur-md rounded-md p-1 shadow-xs">
           <VegDot isVeg={item.isVeg} size="sm" />
         </div>
-        {badge && <span className={`absolute bottom-2 left-2 z-10 rounded-full px-2.5 py-1 text-[9px] font-black shadow ${badge.style}`}>{badge.label}</span>}
+        {badge && <span className={`absolute top-9 left-2 z-10 rounded-full px-2.5 py-1 text-[9px] font-black shadow ${badge.style}`}>{badge.label}</span>}
 
         {/* Discount Badge on Image */}
         {hasDiscount && (
@@ -298,7 +299,12 @@ function ItemCard({
 
         {/* Quantity Controls Directly on the Food Image */}
         <div className="absolute bottom-2 right-2 z-10" onClick={(e) => e.stopPropagation()}>
-          {quantity === 0 ? (
+          {item.sizes?.length ? (
+            <button type="button" disabled={!item.isAvailable} onClick={() => onView(item)}
+              className="rounded-full bg-white px-3 py-2 text-xs font-bold text-emerald-950 shadow-md hover:bg-amber-100">
+              {quantity ? `${quantity} added · Edit` : item.sizes.length > 1 ? "Choose size" : "Add +"}
+            </button>
+          ) : quantity === 0 ? (
             <button
               onClick={(e) => onAdd(item, e)}
               disabled={!item.isAvailable}
@@ -343,14 +349,16 @@ function ItemCard({
       {/* Dish Details */}
       <div className="flex flex-col flex-1 justify-between">
         <div>
-          <h3 className="font-bold text-gray-900 text-sm leading-snug line-clamp-1 h-5">{item.name}</h3>
-          <p className="text-[11px] text-gray-400 line-clamp-1 mt-0.5 leading-relaxed h-4">
+          <h3 className="font-bold text-gray-900 text-sm leading-snug break-words">{item.name}</h3>
+          {!!item.sizes?.length && <p className="mt-1 text-[11px] font-semibold text-emerald-800">{item.sizes.map(size => `${size.amount} ${size.unit}`).join(" · ")}</p>}
+          <p className="text-[11px] text-gray-500 line-clamp-2 mt-0.5 leading-relaxed">
             {item.description || "\u00A0"}
           </p>
         </div>
 
         {/* Price & Savings */}
         <div className="mt-2 pt-1.5 border-t border-gray-50 flex items-baseline gap-2">
+          {(item.sizes?.length ?? 0) > 1 && <span className="text-xs text-gray-500">From</span>}
           {hasDiscount ? (
             <div className="flex items-baseline gap-1.5 flex-wrap">
               <span className="text-sm font-black text-emerald-700">
@@ -408,7 +416,8 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
   function handleAdd(item: MenuItem, e?: React.MouseEvent) {
     e?.stopPropagation();
     if (!item.isAvailable) return;
-    addItem(item);
+    if (item.sizes?.length) return setSelectedItem(item);
+    addItem(portion(item));
     setJustAdded(item.id);
     setTimeout(() => setJustAdded(null), 1000);
   }
@@ -509,12 +518,7 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
         .filter((item) => item.isAvailable)
         .map((item) => ({ ...item, categoryName: category.name }))
     );
-    const badgeScore = (item: MenuItem) =>
-      Number(Boolean(item.isBestseller)) * 4 +
-      Number(Boolean(item.isPopular)) * 3 +
-      Number(Boolean(item.isChefsPick)) * 2 +
-      Number(Boolean(item.isTodaySpecial));
-    return withCategories.sort((a, b) => badgeScore(b) - badgeScore(a)).slice(0, 8);
+    return withCategories.sort((a, b) => menuBadgeScore(b) - menuBadgeScore(a)).slice(0, 8);
   }, [data]);
   /* search focus */
   useEffect(() => { if (showSearch) searchRef.current?.focus(); }, [showSearch]);
@@ -522,19 +526,13 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
   const catItems = useMemo(() => {
     if (!data) return [];
     let items = data.categories.find(c=>c.id===activeCat)?.menuItems ?? [];
-    if (search.trim()) items = allItems.filter(i=>i.name.toLowerCase().includes(search.toLowerCase()));
+    if (search.trim()) items = allItems.filter(i=>menuSearchText(i).includes(search.trim().toLocaleLowerCase()));
     if (vegFilter==="veg")    items=items.filter(i=>i.isVeg);
     if (vegFilter==="nonveg") items=items.filter(i=>!i.isVeg);
     return items.map((item, index) => ({ item, index })).sort((a, b) => menuBadgeScore(b.item) - menuBadgeScore(a.item) || a.index - b.index).map(({ item }) => item);
   }, [data, activeCat, search, vegFilter, allItems]);
 
-  function addToCart(item:MenuItem, e?:React.MouseEvent) {
-    e?.stopPropagation();
-    if (!item.isAvailable) return;
-    addItem(item);
-    setJustAdded(item.id);
-    setTimeout(()=>setJustAdded(null), 1000);
-  }
+
 
   /* ── Loading ───────────────────────────────────────────────────────────────── */
   if (!data && !error) return (
@@ -591,6 +589,12 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
       discountActive={d.restaurant.discountActive}
       discountPercent={d.restaurant.discountPercent}
       discountName={d.restaurant.discountName}
+      onDish={id => {
+        const category = d.categories.find(c => c.menuItems.some(item => item.id === id));
+        if (category) setActiveCat(category.id);
+        setSelectedItem(allItems.find(item => item.id === id) ?? null);
+        setPhase("menu");
+      }}
       onEnterMenu={() => setPhase("menu")}
       onOpenAssist={() => setShowAssist(true)}
     />
@@ -680,7 +684,7 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
       )}
 
       {/* ── HERO CAROUSEL ─────────────────────────────────────────────────────── */}
-      {!showSearch && featuredItems.length > 0 && <GuestFeaturedCarousel items={featuredItems} restaurantName={d.restaurant.name} categoryName={d.categories.find(c => c.id === activeCat)?.name ?? "Our Menu"} justAdded={justAdded} onSelect={setSelectedItem} onAdd={addToCart} />}
+      {!showSearch && featuredItems.length > 0 && <GuestFeaturedCarousel items={featuredItems} restaurantName={d.restaurant.name} categoryName={d.categories.find(c => c.id === activeCat)?.name ?? "Our Menu"} justAdded={justAdded} onSelect={setSelectedItem} onAdd={handleAdd} />}
 
       {/* MENU SECTION */}
       <div className="mt-6 px-4">
@@ -775,7 +779,7 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
                     item={item}
                     idx={idx}
                     categoryName={d.categories.find((c) => c.id === activeCat)?.name}
-                    quantity={getItemQuantity(item.id)}
+                    quantity={item.sizes?.length ? lines.reduce((n,l) => n + (l.item.id.startsWith(item.id+"~") ? l.quantity : 0), 0) : getItemQuantity(item.id)}
                     discountActive={d.restaurant.discountActive}
                     discountPercent={d.restaurant.discountPercent}
                     onAdd={handleAdd}
@@ -803,7 +807,10 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
       </div>
 
       {/* ── Item detail sheet ─────────────────────────────────────────────────── */}
-      {selectedItem && (
+      {selectedItem?.sizes?.length ? <PortionDialog item={selectedItem} quantity={getItemQuantity}
+        discount={d.restaurant.discountActive ? d.restaurant.discountPercent : 0}
+        onChange={(line, qty) => getItemQuantity(line.id) ? setQuantity(line.id, qty) : addItem(line)}
+        close={() => setSelectedItem(null)}/> : selectedItem && (
         <div className="fixed inset-0 z-50 flex items-end" onClick={() => setSelectedItem(null)}>
           <div className="absolute inset-0 bg-black/40 backdrop-blur-sm animate-fade-in" />
           <div
@@ -811,7 +818,8 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
             onClick={(e) => e.stopPropagation()}
           >
             <div className="relative h-60 flex-shrink-0 bg-gray-100 flex items-center justify-center overflow-hidden">
-              <Image
+              {selectedItem.isCombo && selectedItem.comboImageUrl ? <ComboPhotos item={selectedItem}/> : <Image
+                unoptimized
                 src={getDishImageUrl(selectedItem.name, undefined, selectedItem.imageUrl)}
                 alt={selectedItem.name}
                 fill
@@ -820,7 +828,7 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
                 onError={(e) => {
                   (e.currentTarget as HTMLElement).style.display = "none";
                 }}
-              />
+              />}
               <button
                 onClick={() => setSelectedItem(null)}
                 aria-label="Close"
@@ -845,6 +853,7 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
                   </span>
                 )}
               </div>
+              {selectedItem.isCombo && <span className="mb-2 inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">Combo offer</span>}
               <h2 className="text-xl font-bold text-gray-900 leading-snug">{selectedItem.name}</h2>
               {selectedItem.description && (
                 <p className="text-sm text-gray-500 mt-2 leading-relaxed">{selectedItem.description}</p>
@@ -872,7 +881,7 @@ export default function MenuPage({ params }:{ params:{ slug:string; qrToken:stri
                 ) : getItemQuantity(selectedItem.id) === 0 ? (
                   <button
                     onClick={() => {
-                      addItem(selectedItem);
+                      addItem(portion(selectedItem));
                     }}
                     className="bg-gray-900 hover:bg-black text-white px-8 py-3 rounded-2xl font-bold active:scale-95 transition-all shadow-md"
                   >

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ComboPhotos } from "@/components/ComboPhotos";
 import Image from "next/image";
 import { formatRupees, type MenuItem } from "@/components/CartContext";
 
@@ -16,6 +17,7 @@ type Props = {
 
 const gradients = ["from-amber-100 to-orange-200", "from-rose-100 to-pink-200", "from-sky-100 to-indigo-200", "from-emerald-100 to-teal-200"];
 function badge(item: MenuItem) {
+  if (item.isCombo) return { label: "Combo", style: "bg-amber-300 text-emerald-950" };
   if (item.isBestseller) return { label: "Bestseller", style: "bg-amber-500 text-white" };
   if (item.isPopular) return { label: "Popular", style: "bg-rose-600 text-white" };
   if (item.isChefsPick) return { label: "Chef's Pick", style: "bg-sky-700 text-white" };
@@ -59,7 +61,7 @@ export default function GuestFeaturedCarousel({ items, restaurantName, categoryN
               className="cursor-pointer rounded-2xl text-left">
               <span className={`relative flex h-full w-full items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br ${gradients[index % gradients.length]} shadow-xl`}>
                 <span className="absolute inset-0 flex items-center justify-center text-5xl" aria-hidden="true">🍽️</span>
-                {item.imageUrl && <Image src={item.imageUrl} alt={item.name} fill unoptimized sizes="200px" priority={index === activeIndex} className="relative z-10 object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+                {item.isCombo && item.comboImageUrl ? <ComboPhotos item={item}/> : item.imageUrl && <Image src={item.imageUrl} alt={item.name} fill unoptimized sizes="200px" priority={index === activeIndex} className="relative z-10 object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
                 {badge(item) && <span className={`absolute left-2 top-2 z-20 rounded-full px-2.5 py-1 text-[9px] font-black shadow ${badge(item)!.style}`}>{badge(item)!.label}</span>}
               </span>
             </button>
@@ -71,9 +73,9 @@ export default function GuestFeaturedCarousel({ items, restaurantName, categoryN
         <p className="font-bold text-gray-900 text-base leading-snug">{active.name}</p>
         {active.description && <p className="text-xs text-gray-400 mt-0.5 line-clamp-2 leading-relaxed">{active.description}</p>}
         <div className="flex items-center justify-center gap-3 mt-2">
-          <span className="font-bold text-gray-900">{formatRupees(active.priceCents)}</span>
+          <span className="font-bold text-gray-900">{(active.sizes?.length ?? 0) > 1 ? "From " : ""}{formatRupees(active.priceCents)}</span>
           <button onClick={(event) => onAdd(active, event)} className={`text-xs font-bold px-4 py-1.5 rounded-full border-2 transition-all active:scale-90 ${justAdded === active.id ? "bg-green-500 text-white border-green-500" : "bg-white text-gray-900 border-gray-900 hover:bg-gray-900 hover:text-white"}`}>
-            {justAdded === active.id ? "Added ✓" : "Add to cart"}
+            {justAdded === active.id ? "Added ✓" : active.sizes?.length ? "Choose size" : "Add to cart"}
           </button>
         </div>
       </div>}

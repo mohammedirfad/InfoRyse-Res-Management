@@ -1,3 +1,4 @@
+import { orderOptionFields, priceSelections } from "@/lib/menuPricing";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireRestaurantUser, tenantErrorResponse } from "@/lib/tenant";
@@ -14,9 +15,9 @@ const BodySchema = z.object({
   orderType:     z.enum(["DINE_IN","TAKEAWAY"]).default("DINE_IN"),
   paymentMethod: z.enum(["PAY_AT_RESTAURANT","UPI","CARD","WALLET"]).default("PAY_AT_RESTAURANT"),
   items: z.array(z.object({
-    menuItemId: z.string().uuid(),
+    ...orderOptionFields, menuItemId: z.string().uuid(),
     quantity:   z.number().int().min(1).max(50),
-  })).min(1),
+  })).min(1).max(50),
 });
 
 /**
@@ -38,18 +39,9 @@ export async function POST(req: Request) {
     const menuItems = await db.menuItem.findMany({
       where: { id: { in: body.items.map(i=>i.menuItemId) }, restaurantId, deletedAt: null },
     });
-    const byId = new Map(menuItems.map(i=>[i.id,i]));
-
-    for (const line of body.items) {
-      if (!byId.get(line.menuItemId)) {
-        return Response.json({ error: `Item not found in this restaurant's menu` }, { status: 409 });
-      }
-    }
-
-    const subtotal = body.items.reduce((s,l)=>{
-      const item = byId.get(l.menuItemId)!;
-      return s + item.priceCents * l.quantity;
-    }, 0);
+    const priced = priceSelections(menuItems, body.items);
+    if ("error" in priced) return Response.json({ error: priced.error }, { status: 409 });
+    const { subtotalCents } = priced;
 
     const order = await db.$transaction(async tx => {
       let tableSessionId: string | null = null;
@@ -72,21 +64,11 @@ export async function POST(req: Request) {
           orderType:     body.orderType,
           paymentMethod: body.paymentMethod,
           status:        "ACCEPTED", // staff-created orders auto-accept
-          subtotalCents: subtotal,
-          totalCents:    subtotal,
+          subtotalCents,
+          totalCents: subtotalCents,
           idempotencyKey:`manual_${userId}_${Date.now()}`,
           createdByStaff: userId,
-          items: {
-            create: body.items.map(l=>{
-              const item = byId.get(l.menuItemId)!;
-              return {
-                menuItemId:         item.id,
-                nameSnapshot:       item.name,
-                priceCentsSnapshot: item.priceCents,
-                quantity:           l.quantity,
-              };
-            }),
-          },
+          items: { create: priced.lines },
           statusHistory: {
             create: [
               { status: "NEW",      createdAt: new Date(Date.now()-1000), changedBy: userId },
@@ -106,6 +88,7 @@ export async function POST(req: Request) {
 
     return Response.json({ order }, { status: 201 });
   } catch (err) {
+    if (err instanceof z.ZodError) return Response.json({ error: err.issues[0].message }, { status: 400 });
     return tenantErrorResponse(err);
   }
 }

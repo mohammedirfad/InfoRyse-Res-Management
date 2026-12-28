@@ -8,7 +8,11 @@ import { subscribeBrowserRealtime } from "@/lib/browserRealtime";
 import { capitalizeInitials } from "@/lib/nameFormat";
 import { LandingPage } from "../[qrToken]/landing";
 
-type Item = { id: string; name: string; description: string | null; priceCents: number; imageUrl: string | null; isAvailable: boolean; isVeg: boolean; isBestseller?: boolean; isPopular?: boolean; isChefsPick?: boolean; isTodaySpecial?: boolean };
+import { menuBadgeScore, menuSearchText, portions, orderLine, type MenuOptions } from "@/lib/menuOptions";
+import PortionDialog from "@/components/PortionDialog";
+import { ComboPhotos } from "@/components/ComboPhotos";
+
+type Item = MenuOptions & { id: string; name: string; description: string | null; priceCents: number; imageUrl: string | null; isAvailable: boolean; isVeg: boolean; isBestseller?: boolean; isPopular?: boolean; isChefsPick?: boolean; isTodaySpecial?: boolean };
 type Category = { id: string; name: string; menuItems: Item[] };
 type DeliveryOrder = { orderNumber: number; status: string; deliveryStatus: string | null; totalCents: number; createdAt: string; restaurant: { name: string }; bill?: { billNumber: number; totalCents: number; paymentStatus: string; shareToken: string | null } | null };
 type MenuPayload = { restaurant: { name: string; openNow: boolean; logoUrl: string | null; contactPhone: string | null; discountActive: boolean; discountPercent: number; discountName: string | null }; categories: Category[] };
@@ -34,6 +38,7 @@ export default function HomeDeliveryPage() {
   const [vegOnly, setVegOnly] = useState(false);
   const [highlightsOnly, setHighlightsOnly] = useState(false);
   const [priceSort, setPriceSort] = useState<"recommended" | "low" | "high">("recommended");
+  const [sizeItem, setSizeItem] = useState<Item | null>(null);
   const [cart, setCart] = useState<Record<string, number>>({});
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -84,7 +89,7 @@ export default function HomeDeliveryPage() {
   }, [trackingToken]);
 
   const allItems = useMemo(() => menu?.categories.flatMap((category) => category.menuItems) ?? [], [menu]);
-  const itemById = useMemo(() => new Map(allItems.map((item) => [item.id, item])), [allItems]);
+  const itemById = useMemo(() => new Map(allItems.flatMap(item => portions(item)).map((item) => [item.id, item])), [allItems]);
   const cartLines = Object.entries(cart).flatMap(([id, quantity]) => {
     const item = itemById.get(id);
     return item && quantity > 0 ? [{ item, quantity }] : [];
@@ -98,15 +103,15 @@ export default function HomeDeliveryPage() {
   const visibleItems = useMemo(() => {
     const query = menuSearch.trim().toLocaleLowerCase();
     return catalogItems.filter((item) => (!selectedCategory || menu?.categories.find((category) => category.id === selectedCategory)?.menuItems.some((entry) => entry.id === item.id))
-      && (!query || `${item.name} ${item.categoryName} ${item.description ?? ""}`.toLocaleLowerCase().includes(query))
+      && (!query || `${menuSearchText(item)} ${item.categoryName}`.toLocaleLowerCase().includes(query))
       && (!vegOnly || item.isVeg)
-      && (!highlightsOnly || item.isBestseller || item.isPopular || item.isChefsPick || item.isTodaySpecial))
+      && (!highlightsOnly || item.isCombo || item.isBestseller || item.isPopular || item.isChefsPick || item.isTodaySpecial))
       .sort((a, b) => priceSort === "low" ? a.priceCents - b.priceCents : priceSort === "high" ? b.priceCents - a.priceCents : Number(b.isBestseller) - Number(a.isBestseller));
   }, [catalogItems, menu, menuSearch, selectedCategory, vegOnly, highlightsOnly, priceSort]);
-  const featuredItems = useMemo(() => menu?.categories.flatMap((category) => category.menuItems.map((item) => ({
+  const featuredItems = useMemo(() => menu?.categories.flatMap((category) => category.menuItems.filter(item => item.isAvailable).map((item) => ({
     ...item,
     categoryName: category.name,
-  }))).sort((a, b) => Number(b.isBestseller) * 4 + Number(b.isPopular) * 3 + Number(b.isChefsPick) * 2 + Number(b.isTodaySpecial) - (Number(a.isBestseller) * 4 + Number(a.isPopular) * 3 + Number(a.isChefsPick) * 2 + Number(a.isTodaySpecial))).slice(0, 6) ?? [], [menu]);
+  }))).sort((a, b) => menuBadgeScore(b) - menuBadgeScore(a)).slice(0, 6) ?? [], [menu]);
   const cartCount = cartLines.reduce((sum, line) => sum + line.quantity, 0);
 
   if (!trackingToken && phase === "landing" && menu) return <LandingPage
@@ -126,6 +131,13 @@ export default function HomeDeliveryPage() {
     discountPercent={menu.restaurant.discountPercent}
     discountName={menu.restaurant.discountName ?? undefined}
     deliveryMode
+    onDish={id => {
+      const item = allItems.find(dish => dish.id === id);
+      if (item?.sizes?.length) setSizeItem(item);
+      else if (item) setMenuSearch(item.name);
+      setPhase("menu");
+      window.scrollTo(0, 0);
+    }}
     onEnterMenu={() => { setPhase("menu"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
     onOpenCart={() => { setPhase("menu"); window.setTimeout(() => document.getElementById("delivery-details")?.scrollIntoView({ behavior: "smooth", block: "center" }), 80); }}
   />;
@@ -179,7 +191,7 @@ export default function HomeDeliveryPage() {
         body: JSON.stringify({
           slug, idempotencyKey, customerName, customerPhone, deliveryAddress: address,
           deliveryLatitude: coordinates?.latitude, deliveryLongitude: coordinates?.longitude,
-          items: cartLines.map(({ item, quantity }) => ({ menuItemId: item.id, quantity })),
+          items: cartLines.map(({ item, quantity }) => orderLine(item.id, quantity, item.priceCents)),
           website: "",
         }),
       });
@@ -268,14 +280,33 @@ export default function HomeDeliveryPage() {
         </div>
         <div className="mb-4 mt-5 flex items-center justify-between"><h2 className="text-xl font-black text-[#132A1E]">{visibleCategory?.name ?? "All dishes"}</h2><p className="text-xs font-semibold text-slate-500">{visibleItems.length} found</p></div>
         {visibleItems.length === 0 ? <div className="rounded-2xl bg-white p-10 text-center shadow-sm"><Search className="mx-auto text-slate-300" size={28} /><p className="mt-3 font-bold text-slate-700">No dishes match those filters</p><button onClick={() => { setMenuSearch(""); setVegOnly(false); setHighlightsOnly(false); setSelectedCategory(""); }} className="mt-2 text-sm font-bold text-emerald-800">Clear filters</button></div> : <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">{visibleItems.map((item) => {
-          const badge = item.isBestseller ? "Bestseller" : item.isTodaySpecial ? "Today’s special" : item.isChefsPick ? "Chef’s pick" : item.isPopular ? "Popular" : null;
-          return <article key={item.id} className="group overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:shadow-md">
-            <div className="relative aspect-[16/10] overflow-hidden bg-gradient-to-br from-emerald-50 to-amber-50">{item.imageUrl ? <img src={item.imageUrl} alt={item.name} loading="lazy" className="h-full w-full object-cover transition duration-500 group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-4xl">🍽️</div>}{badge && <span className="absolute left-3 top-3 rounded-full bg-[#132A1E]/90 px-3 py-1 text-xs font-bold text-amber-200">{badge}</span>}<span className={`absolute bottom-3 left-3 rounded-lg border-2 bg-white p-1 ${item.isVeg ? "border-emerald-700" : "border-rose-700"}`}><span className={`block h-2 w-2 rounded-full ${item.isVeg ? "bg-emerald-700" : "bg-rose-700"}`} /></span></div>
-            <div className="p-3 sm:p-4"><p className="text-[9px] font-bold uppercase tracking-wider text-emerald-700 sm:text-[11px]">{item.categoryName}</p><div className="mt-1 flex items-start justify-between gap-3"><div><h3 className="font-black text-slate-900">{capitalizeInitials(item.name)}</h3>{item.description && <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500">{item.description}</p>}</div><p className="shrink-0 font-black text-[#132A1E]">{money(item.priceCents)}</p></div><div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">{!item.isAvailable ? <span className="text-xs font-semibold text-rose-600">Currently unavailable</span> : <span className="text-xs font-semibold text-emerald-700">Freshly prepared</span>}{cart[item.id] ? <div className="flex items-center gap-3 rounded-xl bg-emerald-50 px-3 py-2"><button onClick={() => setQuantity(item.id, cart[item.id] - 1)} aria-label={`Remove one ${item.name}`}><Minus size={16} /></button><span className="min-w-4 text-center text-sm font-black">{cart[item.id]}</span><button disabled={!item.isAvailable} onClick={() => setQuantity(item.id, cart[item.id] + 1)} aria-label={`Add one ${item.name}`}><Plus size={16} /></button></div> : <button disabled={!item.isAvailable} onClick={() => setQuantity(item.id, 1)} className="rounded-xl bg-[#132A1E] px-4 py-2 text-sm font-bold text-white disabled:opacity-40">Add</button>}</div></div>
+          const added = item.sizes?.length ? cartLines.reduce((sum, line) => sum + (line.item.id.startsWith(item.id+"~") ? line.quantity : 0), 0) : cart[item.id] ?? 0;
+          const badge = item.isCombo ? "Combo" : item.isBestseller ? "Bestseller" : item.isTodaySpecial ? "Today’s special" : item.isChefsPick ? "Chef’s pick" : item.isPopular ? "Popular" : null;
+          return <article key={item.id} className="group flex flex-col overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:shadow-md">
+            <div className="relative aspect-[16/10] overflow-hidden bg-gradient-to-br from-emerald-50 to-amber-50">{item.isCombo && item.comboImageUrl ? <ComboPhotos item={item}/> : item.imageUrl ? <img src={item.imageUrl} alt={item.name} loading="lazy" className="h-full w-full object-cover transition duration-500 group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-4xl">🍽️</div>}{badge && <span className="absolute left-3 top-3 rounded-full bg-[#132A1E]/90 px-3 py-1 text-xs font-bold text-amber-200">{badge}</span>}<span className={`absolute bottom-3 left-3 rounded-lg border-2 bg-white p-1 ${item.isVeg ? "border-emerald-700" : "border-rose-700"}`}><span className={`block h-2 w-2 rounded-full ${item.isVeg ? "bg-emerald-700" : "bg-rose-700"}`} /></span></div>
+            <div className="flex flex-1 flex-col p-3 sm:p-4">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">{item.categoryName}</p>
+              <h3 className="mt-1 break-words font-bold text-slate-900">{capitalizeInitials(item.name)}</h3>
+              {item.description && <p className={`mt-1 break-words text-xs leading-relaxed text-slate-500 ${item.isCombo ? "" : "line-clamp-2"}`}>{item.description}</p>}
+              {!!item.sizes?.length && <p className="mt-1 text-xs font-semibold text-emerald-800">{item.sizes.map(size => `${size.amount} ${size.unit}`).join(" · ")}</p>}
+              <div className="mt-auto pt-3">
+                <p className="font-bold text-emerald-950">{(item.sizes?.length ?? 0) > 1 && "From "}{money(item.priceCents)}</p>
+                {!item.isAvailable ? <p className="mt-2 text-xs font-semibold text-rose-600">Currently unavailable</p>
+                  : item.sizes?.length ? <button onClick={() => setSizeItem(item)} className="mt-2 w-full rounded-xl bg-[#132A1E] py-2.5 text-sm font-bold text-white hover:bg-emerald-800">{added ? `${added} added · Edit` : "Choose size"}</button>
+                  : added ? <div className="mt-2 flex items-center justify-between rounded-xl bg-emerald-50 text-emerald-950">
+                    <button onClick={() => setQuantity(item.id, added - 1)} className="p-3" aria-label={`Remove one ${item.name}`}><Minus size={16}/></button>
+                    <span className="text-sm font-bold">{added}</span>
+                    <button disabled={added >= 20} onClick={() => setQuantity(item.id, added + 1)} className="p-3 disabled:opacity-40" aria-label={`Add one ${item.name}`}><Plus size={16}/></button>
+                  </div> : <button onClick={() => setQuantity(item.id,1)} className="mt-2 w-full rounded-xl bg-[#132A1E] py-2.5 text-sm font-bold text-white hover:bg-emerald-800">Add +</button>}
+              </div>
+            </div>
           </article>;
         })}</div>}
       </>}
     </div>
+    {sizeItem && <PortionDialog item={sizeItem} quantity={id => cart[id] ?? 0}
+      discount={menu?.restaurant.discountActive ? menu.restaurant.discountPercent : 0}
+      onChange={(line, qty) => setQuantity(line.id, qty)} close={() => setSizeItem(null)}/>}
     {cartLines.length > 0 && <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur"><div className="mx-auto flex max-w-5xl items-center justify-between gap-3"><div className="flex items-center gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-800"><ShoppingBag size={18} /></span><div><p className="text-sm font-black text-slate-800">{cartCount} item{cartCount === 1 ? "" : "s"}</p><p className="text-xs font-semibold text-slate-500">{money(payableCents)} · Cash on delivery</p></div></div><button onClick={() => { setCheckoutOpen(true); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-xl bg-[#132A1E] px-5 py-3 text-sm font-black text-white shadow-sm">Review order <span className="ml-2">→</span></button></div></div>}
   </main>;
 }
