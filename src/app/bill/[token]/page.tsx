@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Image from "next/image";
 import { db } from "@/lib/db";
 import QRCode from "qrcode";
+import CounterStatus from "./counter-status";
 import BillPrintButton from "./print-button";
 import { capitalizeInitials } from "@/lib/nameFormat";
 import { getPublicAppUrl } from "@/lib/appUrl";
@@ -14,7 +15,7 @@ const money = (value: number) => `₹${(value / 100).toLocaleString("en-IN", { m
 export default async function DigitalBillPage({ params }: { params: { token: string } }) {
   const bill = await db.bill.findUnique({
     where: { shareToken: params.token },
-    include: { restaurant: { select: { name: true, contactPhone: true, location: true, gstin: true, logoUrl: true, upiPaymentId: true } } },
+    include: { counterOrder: { select: { status: true, counterRevision: true } }, restaurant: { select: { name: true, contactPhone: true, location: true, gstin: true, logoUrl: true, upiPaymentId: true } } },
   });
   if (!bill) notFound();
   const isDeliveryBill = bill.tableLabel.startsWith("Delivery #");
@@ -80,8 +81,9 @@ export default async function DigitalBillPage({ params }: { params: { token: str
         </header>
 
         <section className="space-y-5 p-5 sm:p-7">
+          {bill.counterOrder && <CounterStatus key={bill.counterOrder.counterRevision} revision={bill.counterOrder.counterRevision} token={params.token} initial={bill.counterOrder.status} />}
           <div className="grid grid-cols-2 gap-3 border-b border-dashed border-stone-300 pb-4 text-sm">
-            <div><p className="text-xs text-stone-500">{isDeliveryBill ? "Delivery order" : "Table"}</p><p className="font-semibold">{bill.tableLabel}</p></div>
+            <div><p className="text-xs text-stone-500">{bill.counterOrder ? "Pickup number" : isDeliveryBill ? "Delivery order" : "Table"}</p><p className="font-semibold">{bill.tableLabel}</p></div>
             <div className="text-right"><p className="text-xs text-stone-500">Date & time</p><p className="font-semibold">{new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(bill.paidAt ?? bill.createdAt)}</p></div>
             {bill.customerName && <div><p className="text-xs text-stone-500">Customer</p><p className="font-semibold">{capitalizeInitials(bill.customerName)}</p></div>}
             <div className={bill.customerName ? "text-right" : "col-span-2"}><p className="text-xs text-stone-500">Payment</p><p className="font-semibold">{bill.paymentMethod} · {bill.paymentStatus}</p></div>
@@ -115,7 +117,7 @@ export default async function DigitalBillPage({ params }: { params: { token: str
           <p className="text-center text-[11px] text-stone-400">Thank you for dining with us.</p>
           <div className="hidden print:flex print:flex-col print:items-center print:gap-2 print:border-t print:border-stone-200 print:pt-4">
             <div aria-label="QR code linking to this digital bill" dangerouslySetInnerHTML={{ __html: billQrSvg }} />
-            <p className="text-center text-[10px] text-stone-500">Scan to open this digital bill</p>
+            <p className="text-center text-[10px] text-stone-500">{bill.counterOrder ? "Scan for pickup status and receipt" : "Scan to open this digital bill"}</p>
           </div>
         </section>
         <footer className="border-t border-stone-100 bg-stone-50 p-4 text-center print:hidden"><BillPrintButton bill={pdfBill} billQr={billQr} upiQr={upiQr} fileName={`bill-${bill.billNumber}.pdf`} /></footer>

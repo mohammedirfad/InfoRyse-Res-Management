@@ -130,7 +130,10 @@ export async function GET(request: Request) {
         ${search ? Prisma.sql`(SELECT count(*)::int FROM matches)` : Prisma.sql`NULL::int`} AS "searchCount",
         coalesce(jsonb_agg(jsonb_build_object(
           'id',o.id,'orderNumber',o."orderNumber",'status',o.status,'totalCents',o."totalCents",
-          'orderType',o."orderType",'paymentMethod',o."paymentMethod",'customerName',o."customerName",
+          'receiptToken',CASE WHEN o."orderType" = 'COUNTER' THEN (
+            SELECT b."shareToken" FROM "Bill" b WHERE b."counterOrderId" = o.id AND b."restaurantId" = o."restaurantId"
+          ) END,
+          'orderType',o."orderType",'counterRevision',o."counterRevision",'paymentMethod',o."paymentMethod",'customerName',o."customerName",
           'customerPhone',o."customerPhone",'customerEmail',o."customerEmail",
           'notes',o.notes,'createdAt',o."createdAt" AT TIME ZONE 'UTC',
           'table',CASE WHEN t.id IS NOT NULL THEN jsonb_build_object('label',t.label) END,

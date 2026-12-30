@@ -174,14 +174,14 @@ export function createRealtimeEventStream(
   const connectTimeout = setTimeout(markRealtimeUnavailable, 5000);
   const send = (event: string, payload: unknown, ref = String(++sequence)) => {
     if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify([ref, ref, channelTopic, event, payload]));
+    socket.send(JSON.stringify({ join_ref: ref, ref, topic: channelTopic, event, payload }));
     if (event === "phx_join") joinSent = true;
   };
 
   const heartbeat = setInterval(() => {
     if (socket.readyState === WebSocket.OPEN) {
       const ref = String(++sequence);
-      socket.send(JSON.stringify([null, ref, "phoenix", "heartbeat", {}]));
+      socket.send(JSON.stringify({ join_ref: null, ref, topic: "phoenix", event: "heartbeat", payload: {} }));
     }
     write(": keep-alive\n\n");
   }, 25000);
@@ -214,12 +214,10 @@ export function createRealtimeEventStream(
     try {
       const frame = JSON.parse(String(message.data));
       receivedFrames += 1;
-      lastFrameShape = Array.isArray(frame)
-        ? `array:${String(frame[3] ?? "unknown")}`
-        : `object:${Object.keys(frame ?? {}).slice(0, 5).join(",")}`;
-      if (!Array.isArray(frame)) return;
-      if (frame[3] === "phx_reply" && frame[1] === joinRef) {
-        if (frame[4]?.status === "ok") {
+      lastFrameShape = typeof frame?.event === "string" ? frame.event : "unknown";
+      if (!frame || typeof frame.event !== "string") return;
+      if (frame.event === "phx_reply" && frame.ref === joinRef) {
+        if (frame.payload?.status === "ok") {
           joined = true;
           clearTimeout(connectTimeout);
           if (initialSnapshot !== undefined) sse("snapshot", initialSnapshot);
@@ -227,14 +225,14 @@ export function createRealtimeEventStream(
         } else {
           console.error("[realtime:stream] Supabase channel join rejected", {
             topic,
-            response: frame[4]?.response ?? null,
+            response: frame.payload?.response ?? null,
           });
           markRealtimeUnavailable();
         }
         return;
       }
-      if (!joined || frame[3] !== "broadcast") return;
-      const broadcast = frame[4] ?? {};
+      if (!joined || frame.event !== "broadcast") return;
+      const broadcast = frame.payload ?? {};
       const payload = broadcast.payload ?? broadcast;
       sse("restaurant_event", payload);
     } catch { /* Ignore non-JSON protocol frames. */ }

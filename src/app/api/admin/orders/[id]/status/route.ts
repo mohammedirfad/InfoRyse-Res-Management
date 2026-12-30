@@ -15,6 +15,7 @@ const ALLOWED_TRANSITIONS: Record<string, string[]> = {
 };
 
 const BodySchema = z.object({
+  counterRevision: z.number().int().nonnegative().optional(),
   status: z.enum(["NEW", "ACCEPTED", "PREPARING", "READY", "COMPLETED", "CANCELLED"]),
 });
 
@@ -27,7 +28,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const authStartedAt = performance.now();
     const { restaurantId, userId } = await requireRestaurantUser();
     authMs = performance.now() - authStartedAt;
-    const { status: nextStatus } = BodySchema.parse(await req.json());
+    const { status: nextStatus, counterRevision = 0 } = BodySchema.parse(await req.json());
 
     // Update order, status history and billable item quantities in one
     // transaction statement. This avoids serial database round trips and
@@ -67,6 +68,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         FROM current_order
         WHERE target."id" = current_order."id"
           AND target."status" = current_order."status"
+          AND (target."orderType" IS DISTINCT FROM 'COUNTER' OR target."counterRevision" = ${counterRevision})
+          AND (${nextStatus} <> 'CANCELLED' OR current_order."orderType" IS DISTINCT FROM 'COUNTER')
           AND current_order."status"::text IN (${allowedSql})
           AND (${nextStatus} <> 'COMPLETED' OR COALESCE(current_order."orderType", '') <> 'DELIVERY' OR current_order."deliveryStatus" = 'DELIVERED')
           AND (COALESCE(current_order."orderType", '') <> 'DELIVERY' OR (
@@ -105,6 +108,12 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const order = rows[0];
     if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
     if (!order.updated) {
+      if (order.orderType === "COUNTER" && nextStatus === "CANCELLED") {
+        return Response.json({ error: "Paid counter orders cannot be cancelled without a refund." }, { status: 409 });
+      }
+      if (order.orderType === "COUNTER") {
+        return Response.json({ error: "This ticket changed. Check the latest items and status before continuing." }, { status: 409 });
+      }
       const allowedFromCurrent = ALLOWED_TRANSITIONS[order.previousStatus] ?? [];
       const error = allowedFromCurrent.includes(nextStatus)
         && !(nextStatus === "COMPLETED" && order.orderType === "DELIVERY" && order.deliveryStatus !== "DELIVERED")
@@ -119,7 +128,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await emitOrderEvent({
       restaurantId,
       type: "order_updated",
-      data: { orderType: order.orderType, orderId: order.id, orderNumber: order.orderNumber, tableId: order.tableId, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryToken: order.deliveryTrackingToken },
+      data: { counterRevision, orderType: order.orderType, orderId: order.id, orderNumber: order.orderNumber, tableId: order.tableId, status: nextStatus, deliveryStatus: order.deliveryStatus, deliveryToken: order.deliveryTrackingToken },
     });
     broadcastMs = performance.now() - broadcastStartedAt;
 

@@ -19,6 +19,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string; it
       select: { tableId: true, orderType: true },
     });
     if (!scopedOrder) return Response.json({ error: "Order not found." }, { status: 404 });
+    if (scopedOrder.orderType === "COUNTER") return Response.json({ error: "Paid counter items cannot be changed." }, { status: 409 });
     if (scopedOrder.orderType === "DELIVERY") return Response.json({ error: "Update delivery progress from Home Deliveries." }, { status: 409 });
     const result = await db.$transaction(async (tx) => {
       if (scopedOrder.tableId) {

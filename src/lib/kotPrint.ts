@@ -7,7 +7,7 @@ type KotPrintInput = {
   customerName?: string | null;
   customerPhone?: string | null;
   tableLabel?: string | null;
-  serviceType: "DINE_IN" | "TAKEAWAY" | "DELIVERY";
+  serviceType: "DINE_IN" | "TAKEAWAY" | "COUNTER" | "DELIVERY";
   notes?: string | null;
   items: { name: string; quantity: number }[];
 };
@@ -118,7 +118,7 @@ export async function printKotTicket(input: KotPrintInput) {
           customerPhone: input.customerPhone || "",
           serviceLabel: input.serviceType === "DINE_IN"
             ? `Table ${input.tableLabel || "-"}`
-            : input.serviceType === "TAKEAWAY" ? "Takeaway" : "Home delivery",
+            : input.serviceType === "COUNTER" ? "Counter - Paid" : input.serviceType === "TAKEAWAY" ? "Takeaway" : "Home delivery",
           notes: input.notes || "",
           items: input.items.filter((item) => item.quantity > 0),
         },
@@ -140,7 +140,7 @@ export async function printKotTicket(input: KotPrintInput) {
   const reference = kotReference(input.restaurantName || "Restaurant", input.orderNumber);
   const serviceLabel = input.serviceType === "DINE_IN"
     ? `Table ${input.tableLabel || "-"}`
-    : input.serviceType === "TAKEAWAY" ? "Takeaway" : "Home delivery";
+    : input.serviceType === "COUNTER" ? "Counter - Paid" : input.serviceType === "TAKEAWAY" ? "Takeaway" : "Home delivery";
   const customerName = escapeHtml(input.customerName || "Guest");
   const timestamp = new Date(input.createdAt);
   const dateText = timestamp.toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric" });

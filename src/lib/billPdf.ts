@@ -96,7 +96,7 @@ export async function createBillPdf(bill: PdfBill, billUrl?: string) {
   doc.font("Helvetica-Bold").fontSize(13).fillColor("#111827")
     .text(`BILL #${bill.billNumber}`, left, metaY, { width: 220 });
   doc.font("Helvetica-Bold").fontSize(13).fillColor("#111827")
-    .text(`TABLE ${safe(bill.tableLabel)}`, 300, metaY, { width: right - 300, align: "right" });
+    .text(bill.tableLabel.startsWith("Counter #") ? safe(bill.tableLabel) : `TABLE ${safe(bill.tableLabel)}`, 300, metaY, { width: right - 300, align: "right" });
   setCursor(metaY + 20);
 
   const dateText = new Intl.DateTimeFormat("en-IN", {

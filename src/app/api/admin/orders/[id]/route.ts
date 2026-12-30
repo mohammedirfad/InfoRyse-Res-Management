@@ -1,4 +1,5 @@
-﻿import { lineId } from "@/lib/menuOptions";
+﻿import { editCounterOrder } from "@/lib/counterOrders";
+import { lineId } from "@/lib/menuOptions";
 import { orderOptionFields, priceSelections } from "@/lib/menuPricing";
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -14,10 +15,13 @@ const Schema = z.object({
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   try {
-    const { restaurantId } = await requireRestaurantUser();
-    const body = Schema.parse(await req.json());
+    const { restaurantId, userId } = await requireRestaurantUser();
+    const input = await req.json();
+    if (input?.revision !== undefined) return await editCounterOrder(restaurantId, userId, params.id, input);
+    const body = Schema.parse(input);
     const current = await db.order.findFirst({ where: { id: params.id, restaurantId }, include: { tableSession: true, items: true } });
     if (!current) return Response.json({ error: "Order not found" }, { status: 404 });
+    if (current.orderType === "COUNTER") return Response.json({ error: "Use the counter editor to confirm the revised total." }, { status: 409 });
     if (current.orderType === "DELIVERY") return Response.json({ error: "Edit delivery orders from Home Deliveries." }, { status: 409 });
     if (["COMPLETED", "CANCELLED"].includes(current.status) || current.tableSession?.status === "FINALIZED") return Response.json({ error: "A completed, cancelled, or billed order cannot be edited." }, { status: 409 });
     if (current.items.some((item) => item.servedQuantity > 0 || item.cancelledQuantity > 0)) return Response.json({ error: "This order has fulfillment activity. Finish the current items before editing it." }, { status: 409 });

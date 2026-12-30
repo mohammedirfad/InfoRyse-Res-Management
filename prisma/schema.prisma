@@ -275,7 +275,7 @@ model Order {
   table          Table?      @relation(fields: [tableId], references: [id])
   tableSessionId String?
   tableSession   TableSession? @relation(fields: [tableSessionId], references: [id])
-  orderNumber    Int      @default(dbgenerated("nextval('\"GlobalOrderNumberSequence\"'::regclass)"))
+  orderNumber    Int      @default(0) // BEFORE INSERT assigns the restaurant-local number
   customerName   String?
   customerPhone  String?
   status         OrderStatus @default(NEW)
@@ -302,6 +302,9 @@ model Order {
   statusHistory  OrderStatusHistory[]
   deliveryStatusHistory OrderDeliveryStatusHistory[]
   deliveryBill   Bill?
+  counterBill    Bill? @relation("CounterReceipt")
+  counterRevision Int @default(0)
+  counterEdits    CounterOrderEdit[]
 
   @@index([restaurantId, status, createdAt])
   @@index([restaurantId, createdAt])
@@ -311,6 +314,23 @@ model Order {
   @@index([tableSessionId])
   @@index([tableSessionId, createdAt])
   @@unique([restaurantId, orderNumber])
+}
+
+model CounterOrderEdit {
+  orderId         String
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  revision        Int
+  requestId       String
+  changedBy       String
+  previousCents   Int
+  totalCents      Int
+  paymentMethod   String
+  previousItems   String
+  revisedItems    String
+  createdAt       DateTime @default(now())
+
+  @@id([orderId, revision])
+  @@unique([orderId, requestId])
 }
 
 model OrderItem {
@@ -354,6 +374,8 @@ model Bill {
   id              String      @id @default(uuid())
   restaurantId    String
   restaurant      Restaurant  @relation(fields: [restaurantId], references: [id])
+  counterOrderId  String?     @unique
+  counterOrder    Order?      @relation("CounterReceipt", fields: [counterOrderId], references: [id], onDelete: SetNull)
   deliveryOrderId String?     @unique
   deliveryOrder   Order?      @relation(fields: [deliveryOrderId], references: [id], onDelete: SetNull)
   tableId         String?
@@ -423,5 +445,3 @@ model SupportTicketMessage {
 
   @@index([ticketId, createdAt])
 }
-
-

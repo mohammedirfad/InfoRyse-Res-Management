@@ -3,20 +3,23 @@ import { db } from "@/lib/db";
 import { emitOrderEvent } from "@/lib/events";
 import { requireKitchenUser, tenantErrorResponse } from "@/lib/tenant";
 
-const Body = z.object({ status: z.enum(["ACCEPTED", "PREPARING", "READY"]) });
+const Body = z.object({ counterRevision: z.number().int().nonnegative().optional(), status: z.enum(["ACCEPTED", "PREPARING", "READY"]) });
 const allowedFrom: Record<string, string> = { ACCEPTED: "NEW", PREPARING: "ACCEPTED", READY: "PREPARING" };
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
     const { userId, restaurantId } = await requireKitchenUser();
-    const { status: nextStatus } = Body.parse(await request.json());
+    const { status: nextStatus, counterRevision } = Body.parse(await request.json());
     const result = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${params.id}))::text AS "locked"`;
       const order = await tx.order.findFirst({
-        where: { id: params.id, restaurantId, orderType: { in: ["DINE_IN", "TAKEAWAY", "DELIVERY"] } },
-        select: { id: true, orderNumber: true, tableId: true, orderType: true, status: true, deliveryStatus: true, deliveryTrackingToken: true, kitchenClaimedById: true },
+        where: { id: params.id, restaurantId, orderType: { in: ["DINE_IN", "TAKEAWAY", "COUNTER", "DELIVERY"] } },
+        select: { id: true, orderNumber: true, tableId: true, orderType: true, status: true, counterRevision: true, deliveryStatus: true, deliveryTrackingToken: true, kitchenClaimedById: true },
       });
       if (!order) return { error: "Kitchen order not found.", statusCode: 404 as const };
+      if (order.orderType === "COUNTER" && (counterRevision ?? 0) !== order.counterRevision) {
+        return { error: "The counter changed this ticket. Check the revised items before continuing.", statusCode: 409 as const };
+      }
       if (order.orderType === "DELIVERY" && order.deliveryStatus !== "CONFIRMED") {
         return { error: "The restaurant must confirm this delivery before the kitchen can start it.", statusCode: 409 as const };
       }
@@ -30,7 +33,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
       const changedAt = new Date();
       const updated = await tx.order.updateMany({
         where: {
-          id: order.id, restaurantId, status: order.status,
+          id: order.id, restaurantId, status: order.status, counterRevision: order.counterRevision,
           OR: [{ kitchenClaimedById: null }, { kitchenClaimedById: userId }],
         },
         data: {
@@ -48,7 +51,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
     await emitOrderEvent({
       restaurantId,
       type: "order_updated",
-      data: { orderId: result.orderId, tableId: result.tableId, orderNumber: result.orderNumber, status: result.status, deliveryStatus: result.deliveryStatus, orderType: result.orderType, deliveryToken: result.deliveryTrackingToken },
+      data: { counterRevision, orderId: result.orderId, tableId: result.tableId, orderNumber: result.orderNumber, status: result.status, deliveryStatus: result.deliveryStatus, orderType: result.orderType, deliveryToken: result.deliveryTrackingToken },
     });
     return Response.json({ order: { id: result.orderId, orderNumber: result.orderNumber, status: result.status, claimedBy: userId, claimedAt: result.changedAt } }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

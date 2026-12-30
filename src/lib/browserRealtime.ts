@@ -17,6 +17,8 @@ export async function subscribeBrowserRealtime(
   let reconnectTimer: number | null = null;
   let rotateTimer: number | null = null;
   let heartbeatTimer: number | null = null;
+  let joining = false;
+  let joinTimer: number | null = null;
   let attempt = 0;
   let ref = 0;
   let joinRef = "";
@@ -26,13 +28,14 @@ export async function subscribeBrowserRealtime(
   onConnection?.(false);
 
   const connect = async () => {
-    if (stopped || document.visibilityState === "hidden") return;
+    if (stopped || joining || socket || document.visibilityState === "hidden") return;
+    joining = true;
     try {
       const response = await fetch("/api/realtime-token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(scope),
-        cache: "no-store",
+        cache: "no-store", signal: AbortSignal.timeout(8000),
       });
       if (!response.ok) {
         console.warn(`[realtime] token request failed (${response.status}); will retry`);
@@ -45,14 +48,15 @@ export async function subscribeBrowserRealtime(
       endpoint.searchParams.set("apikey", config.anonKey);
       endpoint.searchParams.set("vsn", "1.0.0");
       socket = new WebSocket(endpoint);
+      joinTimer = window.setTimeout(() => socket?.close(4000, "join timed out"), 8000);
       socket.onopen = () => {
         if (!socket || stopped) return;
         lastHeartbeatAckAt = Date.now();
         joinRef = String(++ref);
-        socket.send(JSON.stringify([joinRef, joinRef, `realtime:${config.topic}`, "phx_join", {
+        socket.send(JSON.stringify({ join_ref: joinRef, ref: joinRef, topic: `realtime:${config.topic}`, event: "phx_join", payload: {
           config: { broadcast: { ack: false, self: false }, presence: { enabled: false }, postgres_changes: [], private: true },
           access_token: config.token,
-        }]));
+        } }));
         // Phoenix closes idle Realtime sockets unless the client sends a
         // heartbeat. Keep the direct browser connection alive and detect
         // mobile/network drops promptly instead of waiting for a refresh.
@@ -66,7 +70,7 @@ export async function subscribeBrowserRealtime(
           const heartbeatRef = String(++ref);
           pendingHeartbeatRef = heartbeatRef;
           try {
-            activeSocket.send(JSON.stringify([null, heartbeatRef, "phoenix", "heartbeat", {}]));
+            activeSocket.send(JSON.stringify({ join_ref: null, ref: heartbeatRef, topic: "phoenix", event: "heartbeat", payload: {} }));
           } catch {
             activeSocket.close();
           }
@@ -75,38 +79,40 @@ export async function subscribeBrowserRealtime(
       socket.onmessage = (message) => {
         try {
           const frame = JSON.parse(String(message.data));
-          if (!Array.isArray(frame)) return;
-          if (frame[3] === "phx_reply" && frame[1] === joinRef) {
-            if (frame[4]?.status === "ok") {
+          if (!frame || typeof frame.event !== "string") return;
+          if (frame.event === "phx_reply" && frame.ref === joinRef) {
+            if (frame.payload?.status === "ok") {
               attempt = 0;
+              if (joinTimer !== null) window.clearTimeout(joinTimer);
               isConnected = true;
               onConnection?.(true);
               rotateTimer = window.setTimeout(() => socket?.close(4001, "refresh scoped realtime token"), 14 * 60_000);
             } else {
-              console.warn("[realtime] private channel join rejected", frame[4]?.response ?? frame[4]?.status ?? "unknown");
+              console.warn("[realtime] private channel join rejected", frame.payload?.response ?? frame.payload?.status ?? "unknown");
               socket?.close(4403, "realtime access denied");
             }
             return;
           }
-          if (frame[3] === "phx_reply" && frame[1] === pendingHeartbeatRef) {
-            if (frame[4]?.status === "ok") {
+          if (frame.event === "phx_reply" && frame.ref === pendingHeartbeatRef) {
+            if (frame.payload?.status === "ok") {
               pendingHeartbeatRef = null;
               lastHeartbeatAckAt = Date.now();
             }
             return;
           }
-          if (frame[3] === "phx_error" || frame[3] === "phx_close") {
+          if (frame.event === "phx_error" || frame.event === "phx_close") {
             socket?.close(4000, "realtime channel closed");
             return;
           }
-          if (isConnected && frame[3] === "broadcast") {
-            const broadcast = frame[4] ?? {};
+          if (isConnected && frame.event === "broadcast") {
+            const broadcast = frame.payload ?? {};
             onEvent(broadcast.payload ?? broadcast);
           }
         } catch { /* Ignore malformed protocol frames. */ }
       };
       socket.onclose = (event) => {
         socket = null;
+        if (joinTimer !== null) window.clearTimeout(joinTimer);
         if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
         heartbeatTimer = null;
         if (rotateTimer !== null) window.clearTimeout(rotateTimer);
@@ -124,6 +130,8 @@ export async function subscribeBrowserRealtime(
       socket.onerror = () => socket?.close();
     } catch {
       scheduleReconnect();
+    } finally {
+      joining = false;
     }
   };
 
@@ -149,6 +157,7 @@ export async function subscribeBrowserRealtime(
   return () => {
     stopped = true;
     document.removeEventListener("visibilitychange", onVisibility);
+    if (joinTimer !== null) window.clearTimeout(joinTimer);
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
     if (rotateTimer !== null) window.clearTimeout(rotateTimer);
@@ -156,4 +165,3 @@ export async function subscribeBrowserRealtime(
     socket = null;
   };
 }
-

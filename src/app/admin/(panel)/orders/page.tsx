@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { orderLine, lineId } from "@/lib/menuOptions";
 
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
@@ -22,6 +23,7 @@ type PickerLine = { itemId: string; qty: number; name: string; price: number };
 type Order = {
   id: string;
   orderNumber: number;
+  counterRevision?: number;
   status: string;
   totalCents: number;
   table: { label: string } | null;
@@ -31,6 +33,7 @@ type Order = {
   customerEmail?: string | null;
   notes: string | null;
   orderType: string | null;
+  receiptToken?: string | null;
   paymentMethod: string | null;
   createdAt: string;
   restaurant?: { name: string; location: string | null; contactPhone: string | null };
@@ -147,6 +150,7 @@ export default function OrdersPage() {
   const [editCustomerPhone, setEditCustomerPhone] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [editLines, setEditLines] = useState<{ itemId: string; qty: number; name: string; price: number }[]>([]);
+  const [statusError, setStatusError] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -316,7 +320,7 @@ export default function OrdersPage() {
         const data = detail.data?.order ?? detail.data ?? {};
         // The public event includes the full order so live updates do not need
         // to issue three list queries for every incoming ticket.
-        if (!data.id || !Array.isArray(data.items)) {
+        if (!data.id || !Array.isArray(data.items) || data.orderType === "COUNTER") {
           if (isFetching.current || isLoadingMore.current) refreshQueued.current = true;
           else void load(1, false, true);
           return;
@@ -366,6 +370,7 @@ export default function OrdersPage() {
             : {
                 ...order,
                 ...(update.status ? { status: update.status } : {}),
+                ...(update.itemsChanged ? { counterRevision: update.counterRevision, notes: update.notes, customerName: update.customerName } : {}),
                 ...(update.totalCents !== undefined ? { totalCents: update.totalCents } : {}),
                 ...(update.items ? { items: update.items } : {}),
                 ...(update.item ? { items: order.items.map((item) => item.id === update.item.id ? { ...item, ...update.item } : item) } : {}),
@@ -380,7 +385,8 @@ export default function OrdersPage() {
             return {
               ...current,
               ...(update.status ? { status: update.status } : {}),
-              ...(update.totalCents !== undefined ? { totalCents: update.totalCents } : {}),
+              ...(update.itemsChanged ? { counterRevision: update.counterRevision, notes: update.notes, customerName: update.customerName } : {}),
+                ...(update.totalCents !== undefined ? { totalCents: update.totalCents } : {}),
               items,
             };
           });
@@ -450,13 +456,16 @@ export default function OrdersPage() {
   const updateStatus = useCallback(async (order: Order, nextStatus: string) => {
     const key = order.id + nextStatus;
     setUpdatingId(key);
+    setStatusError("");
     try {
       const res = await fetch(`/api/admin/orders/${order.id}/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: nextStatus, counterRevision: order.counterRevision }),
       });
       if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        setStatusError(body?.error || "Could not change the order status. Check the ticket and try again.");
         await load();
         return;
       }
@@ -470,6 +479,8 @@ export default function OrdersPage() {
         setArrivalToastOrder(null);
       }
       invalidateCache("admin:/api/admin/orders");
+    } catch {
+      setStatusError("Could not confirm the status change. Refresh the order before trying again.");
     } finally {
       setUpdatingId(null);
     }
@@ -499,7 +510,7 @@ export default function OrdersPage() {
       customerName: order.customerName,
       customerPhone: order.customerPhone,
       tableLabel: order.table?.label,
-      serviceType: order.orderType === "DINE_IN" ? "DINE_IN" : order.orderType === "DELIVERY" ? "DELIVERY" : "TAKEAWAY",
+      serviceType: order.orderType === "COUNTER" ? "COUNTER" : order.orderType === "DINE_IN" ? "DINE_IN" : order.orderType === "DELIVERY" ? "DELIVERY" : "TAKEAWAY",
       notes: order.notes,
       items: order.items.filter((item) => item.quantity > item.cancelledQuantity).map((item) => ({
         name: item.nameSnapshot,
@@ -533,6 +544,7 @@ export default function OrdersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...manualForm,
+          orderType: manualForm.tableId ? "DINE_IN" : "TAKEAWAY",
           tableId: manualForm.tableId || undefined,
           items: manualLines.map((l) => orderLine(l.itemId, l.qty, l.price)),
         }),
@@ -577,6 +589,9 @@ export default function OrdersPage() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50">
+      {statusError && <div role="alert" className="fixed bottom-5 left-1/2 z-[200] flex w-[92%] max-w-lg -translate-x-1/2 items-center gap-4 rounded-xl border border-rose-200 bg-white p-4 text-sm font-semibold text-rose-900 shadow-xl">
+        {statusError}<button className="ml-auto underline" onClick={() => setStatusError("")}>Dismiss</button>
+      </div>}
       {arrivalToastOrder && <OrderArrivalToast order={arrivalToastOrder} onDismiss={() => setArrivalToastOrder(null)} onInspect={(order) => { setSelected(order as Order); setArrivalToastOrder(null); }} onAccept={(order) => { void updateStatus(order as Order, "ACCEPTED"); setArrivalToastOrder(null); }} />}
 
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -598,7 +613,7 @@ export default function OrdersPage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <VeerPrinterSetupButton />
               {/* View Switcher */}
               <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 border border-slate-200">
@@ -630,6 +645,9 @@ export default function OrdersPage() {
                 <RefreshCw className="h-4 w-4" />
               </button>
 
+              <Link href="/admin/orders/counter" prefetch={false} className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2.5 text-xs font-bold text-emerald-950 hover:bg-amber-300">
+                <ShoppingBag size={15} /> Counter order
+              </Link>
               {/* Create Manual Order */}
               <button
                 onClick={() => setShowCreate(true)}
@@ -759,7 +777,9 @@ export default function OrdersPage() {
               </span>
             </div>
             <div className="flex items-center gap-1">
-              {!["COMPLETED", "CANCELLED"].includes(selected.status) && <button onClick={() => beginEdit(selected)} title="Edit order" className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Edit Order</button>}
+              {selected.orderType === "COUNTER" && !["COMPLETED", "CANCELLED"].includes(selected.status) &&
+                <Link href={`/admin/orders/counter?edit=${selected.id}`} prefetch={false} className="rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-emerald-950">Edit order</Link>}
+              {selected.orderType !== "COUNTER" && !["COMPLETED", "CANCELLED"].includes(selected.status) && <button onClick={() => beginEdit(selected)} title="Edit order" className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Edit Order</button>}
               <button
                 onClick={() => printBill(selected)}
                 title="Print KOT Receipt"
@@ -782,7 +802,7 @@ export default function OrdersPage() {
               <div className="bg-slate-50 border border-slate-100 rounded-xl p-2.5">
                 <span className="text-slate-400 block uppercase tracking-wider text-[10px]">Table</span>
                 <span className="font-bold text-slate-900 text-sm">
-                  {selected.table ? `Table ${selected.table.label}` : "Takeaway"}
+                  {selected.table ? `Table ${selected.table.label}` : selected.orderType === "COUNTER" ? "Counter · Paid" : "Takeaway"}
                 </span>
               </div>
               <div className="bg-slate-50 border border-slate-100 rounded-xl p-2.5">
@@ -852,14 +872,14 @@ export default function OrdersPage() {
                       <div className="flex items-center gap-2"><span className="h-6 w-6 rounded-lg bg-slate-900 text-white font-bold flex items-center justify-center text-xs">{item.quantity}</span><span className="font-semibold text-slate-800">{item.nameSnapshot}</span></div>
                       <span className="font-bold text-slate-900 font-mono">{formatRupees(item.priceCentsSnapshot * item.quantity)}</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                    {selected.orderType !== "COUNTER" && <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
                       <span>Served {item.servedQuantity}/{item.quantity}</span>
                       <button type="button" disabled={selected.status !== "READY" || updatingId === item.id || item.servedQuantity + item.cancelledQuantity >= item.quantity} onClick={() => void updateItemFulfillment(selected, item, "served", 1)} className="rounded-lg border px-2 py-1 disabled:opacity-40">+ Served</button>
                       <button type="button" disabled={selected.status !== "READY" || updatingId === item.id || item.servedQuantity === 0} onClick={() => void updateItemFulfillment(selected, item, "served", -1)} className="rounded-lg border px-2 py-1 disabled:opacity-40">− Served</button>
                       <span>Cancelled {item.cancelledQuantity}/{item.quantity}</span>
                       <button type="button" disabled={selected.status !== "READY" || updatingId === item.id || item.servedQuantity + item.cancelledQuantity >= item.quantity} onClick={() => void updateItemFulfillment(selected, item, "cancelled", 1)} className="rounded-lg border px-2 py-1 disabled:opacity-40">+ Cancelled</button>
                       <button type="button" disabled={selected.status !== "READY" || updatingId === item.id || item.cancelledQuantity === 0} onClick={() => void updateItemFulfillment(selected, item, "cancelled", -1)} className="rounded-lg border px-2 py-1 disabled:opacity-40">− Cancelled</button>
-                    </div>
+                    </div>}
                   </div>
                 ))}
               </div>
@@ -880,6 +900,8 @@ export default function OrdersPage() {
 
           {/* Action buttons in drawer */}
           <div className="p-4 border-t border-slate-200 space-y-2 bg-slate-50">
+            {selected.receiptToken && <a href={`/bill/${selected.receiptToken}`} target="_blank" rel="noopener noreferrer"
+              className="flex justify-center rounded-xl bg-amber-400 py-3 text-xs font-bold text-emerald-950">Open paid receipt &amp; pickup status</a>}
             {selected.status !== "COMPLETED" && selected.status !== "CANCELLED" && (
               <>
                 {selected.status === "NEW" && (
@@ -915,7 +937,7 @@ export default function OrdersPage() {
               onClick={() => printBill(selected)}
               className="btn-primary w-full border border-slate-300 text-slate-700 bg-white hover:bg-slate-100 justify-center py-2.5 rounded-xl text-xs font-semibold"
             >
-              <Printer className="h-4 w-4" /> Print Thermal Ticket
+              <Printer className="h-4 w-4" /> Print KOT
             </button>
           </div>
         </div>
@@ -950,7 +972,7 @@ export default function OrdersPage() {
                     value={manualForm.tableId}
                     onChange={(e) => setManualForm({ ...manualForm, tableId: e.target.value })}
                   >
-                    <option value="">Takeaway / Counter</option>
+                    <option value="">Takeaway</option>
                     {tables.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.label} {t.section ? `(${t.section})` : ""}

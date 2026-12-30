@@ -571,7 +571,7 @@ export default function AdminOrderNotifications({ restaurantId, realtimeTranspor
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><Bell className="h-5 w-5" /></span>
             <div className="min-w-0 flex-1">
               <p className="font-bold text-slate-900">{toast.orderType === "DELIVERY" ? "New delivery" : "New order"} #{toast.orderNumber}</p>
-              <p className="mt-0.5 truncate text-xs text-slate-500">{toast.table?.label ?? "Takeaway"} · {toast.customerName || "Guest"} · {formatRupees(toast.totalCents)}</p>
+              <p className="mt-0.5 truncate text-xs text-slate-500">{toast.orderType === "COUNTER" ? "Counter · Paid" : toast.table?.label ?? "Takeaway"} · {toast.customerName || "Guest"} · {formatRupees(toast.totalCents)}</p>
               <p className="mt-1 text-[11px] text-slate-400">{formatDate(toast.createdAt)} · {formatTime(toast.createdAt)}</p>
               <Link href={toast.orderType === "DELIVERY" ? "/admin/deliveries" : "/admin/orders"} onClick={() => setToast(null)} className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-emerald-800">Open order <span aria-hidden>→</span></Link>
             </div>
@@ -619,7 +619,7 @@ export default function AdminOrderNotifications({ restaurantId, realtimeTranspor
             {orders.length ? orders.map((order) => (
               <Link key={order.id} href={order.orderType === "DELIVERY" ? "/admin/deliveries" : "/admin/orders"} onClick={() => { setOpen(false); setOrders((current) => current.filter((item) => item.id !== order.id)); }} className="block border-b border-slate-50 px-4 py-3 transition hover:bg-emerald-50/60">
                 <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold text-slate-800">Order #{order.orderNumber}</p><span className="text-xs font-bold text-emerald-800">{formatRupees(order.totalCents)}</span></div>
-                <p className="mt-1 text-xs text-slate-500">{order.orderType === "DELIVERY" ? "Home delivery" : order.table?.label ?? "Takeaway"} · {order.customerName || "Guest"}</p>
+                <p className="mt-1 text-xs text-slate-500">{order.orderType === "DELIVERY" ? "Home delivery" : order.orderType === "COUNTER" ? "Counter · Paid" : order.table?.label ?? "Takeaway"} · {order.customerName || "Guest"}</p>
                 <p className="mt-1 text-[10px] text-slate-400">{formatDate(order.createdAt)} · {formatTime(order.createdAt)}</p>
               </Link>
             )) : serviceRequests.length === 0 ? <p className="px-4 py-8 text-center text-sm text-slate-500">You’re all caught up.</p> : null}

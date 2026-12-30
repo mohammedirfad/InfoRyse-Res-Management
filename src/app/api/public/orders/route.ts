@@ -134,7 +134,7 @@ export async function POST(req: Request) {
     const { subtotalCents } = priced;
     itemValidationMs = performance.now() - validationStartedAt;
 
-    // 7) The database sequence supplies orderNumber as part of the INSERT,
+    // 7) The database assigns this restaurant's orderNumber on INSERT,
     // avoiding a separate round trip and remaining safe across Vercel instances.
     let session: { order: Order & { items: OrderItem[] }; tableSessionId: string };
     try {

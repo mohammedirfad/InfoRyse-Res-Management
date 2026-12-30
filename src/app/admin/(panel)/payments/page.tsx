@@ -30,6 +30,8 @@ type StoredBill = {
   id: string;
   billNumber: number;
   tableLabel: string;
+  counterOrderId?: string | null;
+  shareToken?: string | null;
   customerName: string | null;
   customerPhone: string | null;
   orderCount: number;
@@ -120,6 +122,10 @@ export default function PaymentsPage() {
 
   // Thermal Print Receipt
   function printBill(b: StoredBill) {
+    if (b.counterOrderId && b.shareToken) {
+      window.open("/bill/" + encodeURIComponent(b.shareToken), "_blank", "noopener,noreferrer");
+      return;
+    }
     let parsedItems: any[] = [];
     try {
       parsedItems = JSON.parse(b.itemsJson);
@@ -130,7 +136,7 @@ export default function PaymentsPage() {
     const win = window.open("", "_blank", "width=400,height=700");
     if (!win) return;
     win.document.write(`<!DOCTYPE html><html><head>
-      <title>Official Bill #${b.billNumber} — Table ${b.tableLabel}</title>
+      <title>Official Bill #${b.billNumber} — ${serviceLabel(b.tableLabel)}</title>
       <style>
         * { margin:0; padding:0; box-sizing:border-box; }
         body { font-family:'Courier New', monospace; font-size:13px; padding:18px; max-width:320px; color:#111; }
@@ -146,7 +152,7 @@ export default function PaymentsPage() {
       <p class="c" style="font-size:11px;color:#666">Fine Dining & Authentic Taste</p>
       <div class="d"></div>
       <div class="r"><b>BILL #${b.billNumber}</b><span>${b.paymentMethod} · ${b.paymentStatus}</span></div>
-      <div class="r"><b>Table: ${b.tableLabel}</b><span>${new Date(b.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span></div>
+      <div class="r"><b>${serviceLabel(b.tableLabel)}</b><span>${new Date(b.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span></div>
       <div class="r"><span>Date:</span><span>${new Date(b.createdAt).toLocaleDateString("en-IN")}</span></div>
       ${b.customerName ? `<div class="r"><span>Customer:</span><span>${b.customerName}</span></div>` : ""}
       <div class="d"></div>
@@ -198,7 +204,7 @@ export default function PaymentsPage() {
       ];
       const rows = all.map((b) => [
         `"#${b.billNumber}"`,
-        `"Table ${b.tableLabel}"`,
+        `"${serviceLabel(b.tableLabel)}"`,
         `"${b.customerName || "Table Guest"}"`,
         `"${b.customerPhone || ""}"`,
         new Date(b.createdAt).toLocaleDateString("en-IN"),
@@ -380,7 +386,7 @@ export default function PaymentsPage() {
                         </td>
                         <td className="py-3.5 px-4">
                           <span className="font-bold bg-gray-100 px-2 py-0.5 rounded-md text-gray-800">
-                            {b.tableLabel.startsWith("Delivery #") ? b.tableLabel : `Table ${b.tableLabel}`}
+                            {serviceLabel(b.tableLabel)}
                           </span>
                         </td>
                         <td className="py-3.5 px-4">
@@ -493,7 +499,7 @@ export default function PaymentsPage() {
                   Archived Payment Receipt
                 </span>
                 <h3 className="text-lg font-bold">Bill #{selectedBillDetail.billNumber}</h3>
-                <p className="text-xs text-white/60">Table {selectedBillDetail.tableLabel} · {formatDate(selectedBillDetail.createdAt)}</p>
+                <p className="text-xs text-white/60">{serviceLabel(selectedBillDetail.tableLabel)} · {formatDate(selectedBillDetail.createdAt)}</p>
               </div>
               <button
                 onClick={() => setSelectedBillDetail(null)}
@@ -590,4 +596,8 @@ export default function PaymentsPage() {
       )}
     </div>
   );
+}
+
+function serviceLabel(label: string) {
+  return /^(Counter|Delivery) #/.test(label) ? label : "Table " + label;
 }

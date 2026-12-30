@@ -18,12 +18,28 @@ export async function GET(request: Request) {
     const categoryId = url.searchParams.get("categoryId");
     const paginated = pageParam !== null || url.searchParams.has("limit") || Boolean(search) || Boolean(categoryId);
     const where: any = { restaurantId, deletedAt: null };
+    if (url.searchParams.get("available") === "1") {
+      where.isAvailable = true;
+      where.category = { restaurantId, isActive: true, deletedAt: null };
+    }
     if (categoryId) where.categoryId = categoryId;
     if (search) where.OR = [
       { name: { contains: search, mode: "insensitive" } },
       { description: { contains: search, mode: "insensitive" } },
       { category: { name: { contains: search, mode: "insensitive" } } },
     ];
+    if (paginated && url.searchParams.get("available") === "1") {
+      // Counter scrolling only needs to know whether there is another page.
+      const items = await db.menuItem.findMany({
+        where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * limit, take: limit + 1,
+        select: {
+          id: true, name: true, imageUrl: true, priceCents: true, sizes: true, isCombo: true, comboImageUrl: true,
+          category: { select: { id: true, name: true } },
+        },
+      });
+      return Response.json({ items: items.slice(0, limit), pagination: { page, limit, hasMore: items.length > limit } },
+        { headers: { "Cache-Control": "private, no-store" } });
+    }
     if (paginated) {
       const [items, total] = await Promise.all([
         db.menuItem.findMany({ where, include: { category: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * limit, take: limit }),
